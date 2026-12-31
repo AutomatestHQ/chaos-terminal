@@ -874,8 +874,8 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         buf = bytearray(b"boot\x1b[c\x1b[>c\x1b[>q")
         replied = set()
         pending = []
-        reply_fn(7, buf, replied, pending)
-        reply_fn(7, buf, replied, pending)
+        self.assertTrue(reply_fn(7, buf, replied, pending))
+        self.assertFalse(reply_fn(7, buf, replied, pending))
         self.assertEqual(pending, [])
         self.assertEqual(replied, {q[0] for q in queries})
         self.assertEqual(
@@ -893,7 +893,12 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertFalse(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.080))
         self.assertTrue(idle_fn(bytearray(b"partial"), seq_h, seq_l, 1.0, 1.125))
         self.assertTrue(idle_fn(bytearray(seq_h), seq_h, seq_l, 1.0, 1.010))
-        self.assertTrue(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.010))
+        self.assertTrue(idle_fn(bytearray(seq_l + seq_h), seq_h, seq_l, 1.0, 1.010))
+        # A lone ?2004l (or ?2004l after ?2004h) must wait for the quiet settle window.
+        self.assertFalse(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.010))
+        self.assertTrue(idle_fn(bytearray(seq_l), seq_h, seq_l, 1.0, 1.125))
+        self.assertFalse(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.010))
+        self.assertTrue(idle_fn(bytearray(seq_h + seq_l), seq_h, seq_l, 1.0, 1.125))
 
     def test_tmux_handshake_da_replies_partial_writes_and_eagain(self) -> None:
         tree = _parse_ast(TMUX_BRIDGE_PATH)
@@ -952,6 +957,84 @@ class PosixPtyBridgeSafetyTest(unittest.TestCase):
         self.assertEqual(bytes(delivered), expected)
         self.assertEqual(pending, [])
         self.assertEqual(replied, {needle for needle, _ in queries})
+
+    @unittest.skipIf(os.name == "nt", "POSIX-only delayed handshake test")
+    def test_tmux_handshake_captures_delayed_2004h_after_2004l_and_da_reply(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_sub = Path(td) / "tmp"
+            tmp_sub.mkdir(mode=0o700)
+            fake_tmux = Path(td) / "fake_tmux_delayed_bp.py"
+            fake_tmux.write_text(
+                """#!/usr/bin/env python3
+import os, select, sys, time, tty
+args = sys.argv[1:]
+if "list-panes" in args:
+    print("%1\\t1\\t1\\t0\\t\\t1\\t1\\t0\\tpython3")
+elif "show-options" in args:
+    print("off")
+elif "display-message" in args:
+    fmt = args[-1]
+    if "window_width" in fmt:
+        print("120,36")
+    elif "cursor_y" in fmt:
+        print("0")
+    elif "pane_dead" in fmt:
+        print("1\\t0\\t\\t%1")
+elif "capture-pane" in args:
+    sys.stdout.buffer.write(b"READY_TUI>\\n")
+elif "attach-session" in args:
+    # Real tmux switches its client TTY to raw mode before issuing DA/XTVERSION queries.
+    tty.setraw(0)
+    # Simulate macOS Homebrew tmux emitting ?2004l + DA/XTVERSION first, waiting for reply,
+    # then pausing > 50ms before enabling ?2004h (which previously broke early on ?2004l).
+    os.write(1, b"\\x1b[?1049h\\x1b[?2004l\\x1b[c\\x1b[>c\\x1b[>q")
+    buf = bytearray()
+    deadline = time.monotonic() + 1.0
+    while b"XTerm(388)" not in buf and time.monotonic() < deadline:
+        r, _, _ = select.select([0], [], [], 0.05)
+        if r:
+            chunk = os.read(0, 4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+    if b"XTerm(388)" not in buf:
+        sys.exit(9)
+    time.sleep(0.075)
+    os.write(1, b"\\x1b[?2004h")
+    time.sleep(0.05)
+""",
+                encoding="utf-8",
+            )
+            os.chmod(fake_tmux, 0o700)
+
+            env = os.environ.copy()
+            env["CHAOSTERM_TMUX_BIN"] = str(fake_tmux)
+            env["TMPDIR"] = str(tmp_sub)
+            proc = subprocess.Popen(
+                [sys.executable, str(TMUX_BRIDGE_PATH), "120", "36", td, "sock", "claude", "external", "0"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+            try:
+                out, err = proc.communicate(timeout=5.0)
+                self.assertEqual(proc.returncode, 0, f"stderr={err.decode('utf-8', errors='replace')}")
+                hdr = out[:12]
+                self.assertEqual(hdr[:7], b"\x00CHAOST")
+                plen = struct.unpack(">I", hdr[8:12])[0]
+                payload = out[12 : 12 + plen]
+                self.assertIn(b"\x1b[?2004h", payload, f"Delayed ?2004h after ?2004l lost: {payload!r}")
+                self.assertIn(b"\x1b[?1049h", payload)
+                self.assertIn(b"\x1b[?1h", payload)
+                self.assertIn(b"\x1b[?25l", payload)
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream:
+                        stream.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
 
 
 if __name__ == "__main__":

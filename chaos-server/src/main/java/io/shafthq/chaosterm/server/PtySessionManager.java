@@ -74,6 +74,7 @@ public final class PtySessionManager implements AutoCloseable {
     public static final long PROC_WALK_MIN_INTERVAL_MS = 200L;
     public static final long TMUX_POLL_INTERVAL_MS = 1_200L;
     public static final long DETECTOR_TICK_INTERVAL_MS = 500L;
+    static final long TMUX_BOOTSTRAP_WAIT_MS = 4_000L;
 
     public static final String POSIX_BRIDGE_RESOURCE = "/bridges/posix_pty_bridge.py";
     public static final String TMUX_BRIDGE_RESOURCE = "/bridges/tmux_raw_bridge.py";
@@ -3729,7 +3730,7 @@ public final class PtySessionManager implements AutoCloseable {
                 return;
             }
             try {
-                tmuxBootstrapLatch.await(1_500L, TimeUnit.MILLISECONDS);
+                tmuxBootstrapLatch.await(TMUX_BOOTSTRAP_WAIT_MS, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

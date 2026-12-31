@@ -759,6 +759,7 @@ def _reply_handshake_term_queries(fd, handshake_buf, replied_queries, pending_wr
         if needle not in replied_queries and needle not in queued and needle in handshake_buf:
             pending_writes.append([needle, bytearray(reply), len(reply)])
             queued.add(needle)
+    wrote_any = False
     while pending_writes:
         needle, remaining, _orig_len = pending_writes[0]
         try:
@@ -774,16 +775,20 @@ def _reply_handshake_term_queries(fd, handshake_buf, replied_queries, pending_wr
             break
         if n <= 0:
             break
+        wrote_any = True
         del remaining[:n]
         if not remaining:
             pending_writes.pop(0)
             replied_queries.add(needle)
+    return wrote_any
 
 
 def _should_break_handshake_idle(handshake_buf, seq_2004h, seq_2004l, last_rx_at, now_m):
     if not handshake_buf:
         return False
-    if seq_2004h in handshake_buf or seq_2004l in handshake_buf:
+    # Only short-circuit immediately when ?2004h is the most recent bracketed-paste mode seen;
+    # a lone ?2004l during tty reset must wait for the quiet settle window in case ?2004h follows.
+    if handshake_buf.rfind(seq_2004h) > handshake_buf.rfind(seq_2004l):
         return True
     if last_rx_at is not None and (now_m - last_rx_at) >= 0.120:
         return True
@@ -814,7 +819,8 @@ while True:
     except Exception:
         break
     if w_hs and pending_writes:
-        _reply_handshake_term_queries(master_fd, handshake_buf, replied_queries, pending_writes)
+        if _reply_handshake_term_queries(master_fd, handshake_buf, replied_queries, pending_writes):
+            last_rx_at = time.monotonic()
     if not r_hs:
         if not pending_writes and _should_break_handshake_idle(
             handshake_buf, seq_2004h, seq_2004l, last_rx_at, time.monotonic()

@@ -118,9 +118,10 @@ public final class Pdca3ServerVerificationTest {
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_attr)
                 """, StandardCharsets.UTF_8);
 
-        E2eeHarness harness = buildE2eeHarness(tmpDir, tmuxSock, true);
+        E2eeHarness harness = null;
         try {
-            runBoundedCommand(5_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "new-session", "-d",
+            String tmuxBin = PtySessionManager.resolveTmuxBinaryPath();
+            runBoundedCommand(5_000L, tmuxBin, "-L", tmuxSock, "new-session", "-d",
                     "-s", "claude", "-x", "120", "-y", "36",
                     "python3", "-u", tuiScript.toString(), readyFlag.toString(), resultFile.toString());
 
@@ -134,7 +135,7 @@ public final class Pdca3ServerVerificationTest {
                         try {
                             return runBoundedCommandOutput(
                                             2_000L,
-                                            PtySessionManager.resolveTmuxBinaryPath(),
+                                            tmuxBin,
                                             "-L",
                                             tmuxSock,
                                             "capture-pane",
@@ -149,6 +150,30 @@ public final class Pdca3ServerVerificationTest {
                     5_000L,
                     30L,
                     "Live tmux raw TUI pane must render READY_TUI> prompt");
+            TestWaitHelper.awaitConditionOrFail(
+                    () -> {
+                        try {
+                            String modes = runBoundedCommandOutput(
+                                            2_000L,
+                                            tmuxBin,
+                                            "-L",
+                                            tmuxSock,
+                                            "display-message",
+                                            "-p",
+                                            "-t",
+                                            "claude",
+                                            "#{alternate_on}\t#{keypad_cursor_flag}\t#{cursor_flag}")
+                                    .trim();
+                            return "1\t1\t0".equals(modes);
+                        } catch (Exception e) {
+                            return false;
+                        }
+                    },
+                    5_000L,
+                    30L,
+                    "Live tmux pane must apply DEC modes before discovery attaches");
+
+            harness = buildE2eeHarness(tmpDir, tmuxSock, true);
 
             try (E2eeClient c1 = harness.connectE2eeClient()) {
                 String tmuxSid = null;
@@ -158,11 +183,13 @@ public final class Pdca3ServerVerificationTest {
                         break;
                     }
                 }
+                List<WsEnvelope> earlyEnvelopes = new ArrayList<>();
                 if (tmuxSid == null) {
                     c1.sendEnvelopeJson("{\"type\":\"SESSION_LIST\",\"requestId\":\"ls-1\"}");
                     long lsDeadline = System.currentTimeMillis() + 4_000L;
                     while (tmuxSid == null && System.currentTimeMillis() < lsDeadline) {
                         WsEnvelope ev = c1.readNextEnvelope(2_000L);
+                        if (ev == null) continue;
                         if (WsEnvelope.TYPE_SESSION_LIST.equals(ev.type())) {
                             for (SessionSummary s : ev.sessions()) {
                                 if (s.title().contains("claude")) {
@@ -170,6 +197,9 @@ public final class Pdca3ServerVerificationTest {
                                     break;
                                 }
                             }
+                        } else if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type())
+                                || WsEnvelope.TYPE_SESSION_ALERT.equals(ev.type())) {
+                            earlyEnvelopes.add(ev);
                         }
                     }
                 }
@@ -179,6 +209,17 @@ public final class Pdca3ServerVerificationTest {
                 AnsiTerminalBuffer client1Buf = new AnsiTerminalBuffer(120, 36, 500);
                 List<WsEnvelope> unexpectedAlerts = new ArrayList<>();
                 boolean sawReplayComplete = false;
+                for (WsEnvelope ev : earlyEnvelopes) {
+                    if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type()) && tmuxSid.equals(ev.sessionId())) {
+                        if (Boolean.TRUE.equals(ev.replayComplete())) {
+                            sawReplayComplete = true;
+                        } else {
+                            client1Buf.feedBytes(ev.decodeDataBytes());
+                        }
+                    } else if (WsEnvelope.TYPE_SESSION_ALERT.equals(ev.type()) && tmuxSid.equals(ev.sessionId())) {
+                        unexpectedAlerts.add(ev);
+                    }
+                }
                 long bootDeadline = System.currentTimeMillis() + 5_000L;
                 while (!sawReplayComplete && System.currentTimeMillis() < bootDeadline) {
                     WsEnvelope ev = c1.readNextEnvelope(2_000L);
@@ -274,7 +315,9 @@ public final class Pdca3ServerVerificationTest {
                 }
             }
         } finally {
-            harness.close();
+            if (harness != null) {
+                harness.close();
+            }
             runBoundedCommandQuietly(2_000L, PtySessionManager.resolveTmuxBinaryPath(), "-L", tmuxSock, "kill-server");
         }
     }
@@ -1114,6 +1157,62 @@ public final class Pdca3ServerVerificationTest {
             if (opcode == 0x1) {
                 return new String(buf, StandardCharsets.UTF_8);
             }
+        }
+    }
+
+    @Test
+    public void tmuxBootstrapWaitCoversDelayedBridgeHandshake() throws Exception {
+        Assertions.assertThat(PtySessionManager.TMUX_BOOTSTRAP_WAIT_MS)
+                .as("tmuxBootstrapLatch wait must cover slow macOS bridge startup + 1s handshake + drain")
+                .isGreaterThanOrEqualTo(3_000L);
+        try (PtySessionManager mgr = new PtySessionManager(false, newIsolatedTestTmuxSocket())) {
+            SessionSummary s = mgr.startSession("boot-wait", "/tmp", 80, 24, "/bin/sh", "pty", Boolean.FALSE);
+            Field sessionsF = PtySessionManager.class.getDeclaredField("sessionsById");
+            sessionsF.setAccessible(true);
+            ConcurrentHashMap<?, ?> map = (ConcurrentHashMap<?, ?>) sessionsF.get(mgr);
+            Object managed = map.get(s.sessionId());
+            Assertions.assertThat(managed).isNotNull();
+
+            Field latchF = managed.getClass().getDeclaredField("tmuxBootstrapLatch");
+            latchF.setAccessible(true);
+            CountDownLatch delayedLatch = new CountDownLatch(1);
+            latchF.set(managed, delayedLatch);
+
+            Field lockF = managed.getClass().getDeclaredField("outputLock");
+            lockF.setAccessible(true);
+            Object outputLock = lockF.get(managed);
+
+            Field scrollF = managed.getClass().getDeclaredField("scrollback");
+            scrollF.setAccessible(true);
+            PtySessionManager.ByteRingBuffer ring = (PtySessionManager.ByteRingBuffer) scrollF.get(managed);
+
+            Method awaitM = managed.getClass().getDeclaredMethod("awaitTmuxBootstrapQuietly");
+            awaitM.setAccessible(true);
+
+            CountDownLatch waiterStarted = new CountDownLatch(1);
+            CountDownLatch waiterDone = new CountDownLatch(1);
+            Thread waiter = new Thread(() -> {
+                waiterStarted.countDown();
+                try {
+                    awaitM.invoke(managed);
+                    waiterDone.countDown();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            waiter.start();
+            Assertions.assertThat(waiterStarted.await(1, TimeUnit.SECONDS)).isTrue();
+            Assertions.assertThat(waiterDone.await(100, TimeUnit.MILLISECONDS))
+                    .as("Replay must wait while tmuxBootstrapLatch is still open")
+                    .isFalse();
+
+            synchronized (outputLock) {
+                ring.append("\u001B[?2004hREADY".getBytes(StandardCharsets.US_ASCII));
+            }
+            delayedLatch.countDown();
+            Assertions.assertThat(waiterDone.await(2, TimeUnit.SECONDS))
+                    .as("Replay must unblock immediately once bootstrap latch releases")
+                    .isTrue();
         }
     }
 
