@@ -8,6 +8,7 @@ import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction.ResetScheduler;
 import io.shafthq.chaosterm.android.caliber.CaliberAsyncAction.Snapshot;
 import io.shafthq.chaosterm.android.caliber.CaliberPullToRefreshLayout;
 import io.shafthq.chaosterm.android.caliber.CaliberTerminalComponents;
+import io.shafthq.chaosterm.android.caliber.CaliberTerminalMotion;
 import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind;
 import io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost;
@@ -367,5 +368,265 @@ public final class CaliberAsyncActionAndPullToRefreshTest {
         Assertions.assertThat(CaliberTerminalComponents.CHROME_TEXT_PRIMARY_SP).isEqualTo(14.0f);
         Assertions.assertThat(CaliberTerminalComponents.CHROME_TEXT_SECONDARY_SP).isEqualTo(12.5f);
         Assertions.assertThat(CaliberTerminalComponents.CHROME_TEXT_META_SP).isEqualTo(11.0f);
+    }
+
+    @Test
+    public void testPreReservedMaxPhaseWidthClsZeroAcrossFontScales() {
+        // Density 2.0: 48dp floor = 96px, 14dp spinner = 28px, 4dp gap = 8px, 16dp padH = 32px
+        float density = 2.0f;
+        int baseMinPx = Math.round(48f * density);
+        int spinnerPx = Math.round(14f * density);
+        int gapPx = Math.round(4f * density);
+        int padHPx = Math.round(16f * density);
+
+        for (float fontScale : new float[] {1.0f, 1.5f}) {
+            float pxPerChar = 6.5f * density * fontScale;
+            CaliberAsyncAction.TextWidthMeasurer measurer =
+                    text -> text == null ? 0f : text.length() * pxPerChar;
+
+            // 1) Header refresh trigger: idle="↻", loading="" (spinner only), success="✓ Updated", error="Retry"
+            int headerReserved =
+                    CaliberAsyncAction.computeMaxPhaseWidthPx(
+                            "\u21BB",
+                            "",
+                            CaliberAsyncAction.UPDATED_LABEL,
+                            CaliberAsyncAction.RETRY_LABEL,
+                            spinnerPx,
+                            0,
+                            padHPx,
+                            baseMinPx,
+                            measurer);
+
+            // Simulate layout measure across IDLE -> LOADING -> SUCCESS -> ERROR -> IDLE
+            int idleW = Math.max(headerReserved, (int) Math.ceil(measurer.measureTextPx("\u21BB")) + padHPx);
+            int loadW = Math.max(headerReserved, spinnerPx + padHPx);
+            int okW = Math.max(headerReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.UPDATED_LABEL)) + padHPx);
+            int errW = Math.max(headerReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.RETRY_LABEL)) + padHPx);
+            Assertions.assertThat(idleW).isEqualTo(headerReserved);
+            Assertions.assertThat(loadW).isEqualTo(headerReserved);
+            Assertions.assertThat(okW).isEqualTo(headerReserved);
+            Assertions.assertThat(errW).isEqualTo(headerReserved);
+            Assertions.assertThat(okW - idleW).isEqualTo(0);
+            Assertions.assertThat(loadW - idleW).isEqualTo(0);
+            Assertions.assertThat(errW - okW).isEqualTo(0);
+
+            // 2) Fleet sync trigger with spinner + loading text
+            int fleetReserved =
+                    CaliberAsyncAction.computeMaxPhaseWidthPx(
+                            "\u21BB Sync",
+                            "Sync",
+                            CaliberAsyncAction.UPDATED_LABEL,
+                            CaliberAsyncAction.RETRY_LABEL,
+                            spinnerPx,
+                            gapPx,
+                            padHPx,
+                            baseMinPx,
+                            measurer);
+            int fleetIdle = Math.max(fleetReserved, (int) Math.ceil(measurer.measureTextPx("\u21BB Sync")) + padHPx);
+            int fleetLoad = Math.max(fleetReserved, spinnerPx + gapPx + (int) Math.ceil(measurer.measureTextPx("Sync")) + padHPx);
+            int fleetOk = Math.max(fleetReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.UPDATED_LABEL)) + padHPx);
+            int fleetErr = Math.max(fleetReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.RETRY_LABEL)) + padHPx);
+            Assertions.assertThat(fleetIdle).isEqualTo(fleetReserved);
+            Assertions.assertThat(fleetLoad).isEqualTo(fleetReserved);
+            Assertions.assertThat(fleetOk).isEqualTo(fleetReserved);
+            Assertions.assertThat(fleetErr).isEqualTo(fleetReserved);
+
+            // 3) Custom phase labels where loading text dominates
+            int customReserved =
+                    CaliberAsyncAction.computeMaxPhaseWidthPx(
+                            "Sync",
+                            "Synchronizing...",
+                            "Done",
+                            "Retry now",
+                            spinnerPx,
+                            gapPx,
+                            padHPx,
+                            baseMinPx,
+                            measurer);
+            int customLoad = spinnerPx + gapPx + (int) Math.ceil(measurer.measureTextPx("Synchronizing...")) + padHPx;
+            Assertions.assertThat(customReserved).isEqualTo(customLoad);
+
+            // 4) Text-only ExistingButtonBinding ("Retry Now" / "Retrying...")
+            int btnPadHPx = Math.round(24f * density);
+            int btnBaseMinPx = Math.round(64f * density);
+            int btnReserved =
+                    CaliberAsyncAction.computeMaxPhaseWidthPx(
+                            "Retry Now",
+                            "Retrying...",
+                            CaliberAsyncAction.UPDATED_LABEL,
+                            CaliberAsyncAction.RETRY_LABEL,
+                            btnPadHPx,
+                            btnBaseMinPx,
+                            measurer);
+            int btnIdle = Math.max(btnReserved, (int) Math.ceil(measurer.measureTextPx("Retry Now")) + btnPadHPx);
+            int btnLoad = Math.max(btnReserved, (int) Math.ceil(measurer.measureTextPx("Retrying...")) + btnPadHPx);
+            int btnOk = Math.max(btnReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.UPDATED_LABEL)) + btnPadHPx);
+            int btnErr = Math.max(btnReserved, (int) Math.ceil(measurer.measureTextPx(CaliberAsyncAction.RETRY_LABEL)) + btnPadHPx);
+            Assertions.assertThat(btnIdle).isEqualTo(btnReserved);
+            Assertions.assertThat(btnLoad).isEqualTo(btnReserved);
+            Assertions.assertThat(btnOk).isEqualTo(btnReserved);
+            Assertions.assertThat(btnErr).isEqualTo(btnReserved);
+        }
+
+        // fontScale=1.5 must reserve strictly more width than fontScale=1.0
+        int headerAt1x =
+                CaliberAsyncAction.computeMaxPhaseWidthPx(
+                        "\u21BB",
+                        "",
+                        CaliberAsyncAction.UPDATED_LABEL,
+                        CaliberAsyncAction.RETRY_LABEL,
+                        spinnerPx,
+                        0,
+                        padHPx,
+                        baseMinPx,
+                        t -> t.length() * 6.5f * density * 1.0f);
+        int headerAt15x =
+                CaliberAsyncAction.computeMaxPhaseWidthPx(
+                        "\u21BB",
+                        "",
+                        CaliberAsyncAction.UPDATED_LABEL,
+                        CaliberAsyncAction.RETRY_LABEL,
+                        spinnerPx,
+                        0,
+                        padHPx,
+                        baseMinPx,
+                        t -> t.length() * 6.5f * density * 1.5f);
+        Assertions.assertThat(headerAt15x).isGreaterThan(headerAt1x);
+
+        // Null measurer falls back cleanly to baseMinWidthPx
+        Assertions.assertThat(
+                        CaliberAsyncAction.computeMaxPhaseWidthPx(
+                                "A", "B", "C", "D", spinnerPx, gapPx, padHPx, baseMinPx, null))
+                .isEqualTo(baseMinPx);
+    }
+
+    @Test
+    public void testOpticalAlignmentWithinOneDpAndReducedMotionZeroMs() {
+        for (float density : new float[] {1.0f, 2.0f, 3.0f}) {
+            int containerPx = Math.round(48f * density);
+            int spinnerPx = Math.round(14f * density);
+            int spinnerStart = (containerPx - spinnerPx) / 2;
+            float drift =
+                    CaliberAsyncAction.computeOpticalCenterDriftPx(
+                            0, containerPx, spinnerStart, spinnerPx);
+            Assertions.assertThat(CaliberAsyncAction.meetsOpticalAlignment(drift, density))
+                    .isTrue();
+            Assertions.assertThat(drift / density)
+                    .isLessThanOrEqualTo(CaliberAsyncAction.MAX_OPTICAL_ALIGNMENT_DRIFT_DP);
+
+            int textHeightPx = Math.round(13f * density);
+            int textStart = (containerPx - textHeightPx) / 2;
+            float textDrift =
+                    CaliberAsyncAction.computeOpticalCenterDriftPx(
+                            0, containerPx, textStart, textHeightPx);
+            Assertions.assertThat(CaliberAsyncAction.meetsOpticalAlignment(textDrift, density))
+                    .isTrue();
+
+            // Drift exceeding 1dp must fail alignment check
+            Assertions.assertThat(
+                            CaliberAsyncAction.meetsOpticalAlignment(1.5f * density, density))
+                    .isFalse();
+        }
+        Assertions.assertThat(CaliberAsyncAction.meetsOpticalAlignment(Float.NaN, 2.0f)).isFalse();
+        Assertions.assertThat(CaliberAsyncAction.meetsOpticalAlignment(0f, 0f)).isFalse();
+
+        // Reduced motion strictly 0ms across ConfirmPulse & OpticalIconSwap
+        Assertions.assertThat(CaliberTerminalMotion.ConfirmPulse.resolveDurationMs(true))
+                .isEqualTo(0L);
+        Assertions.assertThat(CaliberTerminalMotion.ConfirmPulse.resolveDurationMs(false))
+                .isEqualTo(220L);
+        Assertions.assertThat(CaliberTerminalMotion.OpticalIconSwap.resolveDurationMs(true))
+                .isEqualTo(0L);
+        Assertions.assertThat(CaliberTerminalMotion.OpticalIconSwap.resolveDurationMs(false))
+                .isEqualTo(180L);
+    }
+
+    @Test
+    public void testConfirmPulseParentUnclippingAndPreReserveWiring() throws Exception {
+        Path root = resolveRepoRoot();
+        String asyncSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberAsyncAction.java"),
+                        StandardCharsets.UTF_8);
+        // No lazy lock-on-click inside TriggerViewHolder.render
+        Assertions.assertThat(asyncSrc).doesNotContain("ownLockedMinWidthPx");
+        Assertions.assertThat(asyncSrc).contains("reserveMaxPhaseWidth();");
+        Assertions.assertThat(asyncSrc).contains("onFontScaleChanged(");
+        Assertions.assertThat(asyncSrc).contains("root.setBaselineAligned(false);");
+        Assertions.assertThat(asyncSrc).contains("labelTv.setIncludeFontPadding(false);");
+        Assertions.assertThat(asyncSrc).contains("button.setSingleLine(true);");
+        Assertions.assertThat(asyncSrc).contains("button.setEllipsize(TextUtils.TruncateAt.END);");
+        Assertions.assertThat(asyncSrc).contains("button.setIncludeFontPadding(false);");
+        Assertions.assertThat(asyncSrc).contains("button.setMinWidth(reserved);");
+        Assertions.assertThat(asyncSrc).contains("button.setMinimumWidth(reserved);");
+
+        String motionSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberTerminalMotion.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(motionSrc).contains("container.setClipChildren(false);");
+        Assertions.assertThat(motionSrc).contains("container.setClipToPadding(false);");
+        Assertions.assertThat(motionSrc).contains("ensureUnclippedParent(view);");
+        Assertions.assertThat(motionSrc).contains("vg instanceof CaliberPullToRefreshLayout");
+
+        String drawerSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/VerticalTabDrawerView.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(drawerSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(headerRow);");
+        Assertions.assertThat(drawerSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(hostsToggleRow);");
+        Assertions.assertThat(drawerSrc)
+                .contains("headerRefreshTrigger.onFontScaleChanged(fontScale);");
+        Assertions.assertThat(drawerSrc)
+                .contains("fleetSyncTrigger.onFontScaleChanged(fontScale);");
+
+        String uiKitSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalUiKit.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(uiKitSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(offlineBannerView);");
+
+        String settingsSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/WorkspaceSettingsController.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(settingsSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(connActionRow);");
+
+        String copySheetSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalCopySheetController.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(copySheetSrc)
+                .contains("CaliberTerminalMotion.ConfirmPulse.disableClipping(card);");
+
+        String keyDockSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/TerminalKeyDockController.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(keyDockSrc)
+                .contains(
+                        "CaliberTerminalMotion.ConfirmPulse.disableClipping(composerAttachmentTrayRow);");
+        Assertions.assertThat(keyDockSrc)
+                .contains("composerAttachmentTrayScroll.setClipToPadding(false);");
+
+        String ptrSrc =
+                Files.readString(
+                        root.resolve(
+                                "android-app/src/main/java/io/shafthq/chaosterm/android/caliber/CaliberPullToRefreshLayout.java"),
+                        StandardCharsets.UTF_8);
+        Assertions.assertThat(ptrSrc).contains("setClipToPadding(false);");
+        Assertions.assertThat(ptrSrc).contains("indicatorPill.setBaselineAligned(false);");
+        Assertions.assertThat(ptrSrc).contains("indicatorLabel.setIncludeFontPadding(false);");
     }
 }
