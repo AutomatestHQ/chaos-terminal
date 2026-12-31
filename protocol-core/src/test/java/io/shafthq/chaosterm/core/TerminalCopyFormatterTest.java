@@ -950,4 +950,397 @@ public final class TerminalCopyFormatterTest {
                         80,
                         Mode.SINGLE_LINE)).isEqualTo("Inspect io.shafthq.chaosterm.core.TerminalCopyFormatter");
     }
+
+    @Test
+    public void singleLineSplicesWrappedDirectoryPathAndPreservesHeredoc359() {
+        // Exact #359 repro: hanging-indented wrapped extensionless directory path + <<'EOF' heredoc.
+        String repro =
+                "cd /home/mohab/projects/worktrees/pdca-docs-chaos-term\n"
+                        + "  inal && git commit -S -m \"docs(ci,llms): split Apple CI workflow\" "
+                        + "&& gh pr create -R AutomatestHQ/chaos-terminal --body-file - <<'EOF'\n"
+                        + "## Summary\n"
+                        + "\n"
+                        + "  - It's preserved with leading indent\n"
+                        + "EOF\n"
+                        + "echo after\n"
+                        + "  && echo done\n";
+        String expectedRepro =
+                "cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && git commit -S -m "
+                        + "\"docs(ci,llms): split Apple CI workflow\" "
+                        + "&& gh pr create -R AutomatestHQ/chaos-terminal --body-file - <<'EOF'\n"
+                        + "## Summary\n"
+                        + "\n"
+                        + "  - It's preserved with leading indent\n"
+                        + "EOF\n"
+                        + "echo after && echo done";
+        Assertions.assertThat(TerminalCopyFormatter.format(repro, Mode.SINGLE_LINE))
+                .isEqualTo(expectedRepro);
+
+        // Uniformly indented extensionless path wrap at margin (non-softWrapped).
+        List<StyledLine> uniformWrap =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  cd /home/mohab/projects/worktrees/pdca-docs-chaos-term", false),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L, "  inal && git status --short --branch --untracked-files", false));
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(uniformWrap, 0, 1, 56, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && git status --short --branch --untracked-files");
+
+        // softWrapped = true inside indented/guttered block with a wider sibling row.
+        List<StyledLine> softWrapIndentedWiderSibling =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  cd /home/mohab/projects/worktrees/pdca-docs-chaos-term", true),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L,
+                                "  inal && git commit -S -m \"very wide sibling row exceeding wrap width easily\"",
+                                false));
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                softWrapIndentedWiderSibling, 0, 1, 80, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && git commit -S -m \"very wide sibling row exceeding wrap width easily\"");
+
+        List<StyledLine> softWrapGutteredWiderSibling =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "│  cd /home/mohab/projects/worktrees/pdca-docs-chaos-term", true),
+                        TerminalCopyFormatter.plainStyledLine(
+                                2L,
+                                "│  inal && git commit -S -m \"wide sibling row inside left-gutter block\"",
+                                false));
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                softWrapGutteredWiderSibling, 0, 1, 80, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && git commit -S -m \"wide sibling row inside left-gutter block\"");
+
+        // softWrapped = true with an actual trailing space at the wrap boundary must keep the space.
+        List<StyledLine> softWrapTrailingSpace =
+                List.of(
+                        TerminalCopyFormatter.plainStyledLine(
+                                1L, "  cd /home/mohab/projects/worktrees/pdca-docs-chaos-term ", true),
+                        TerminalCopyFormatter.plainStyledLine(2L, "  inal && echo ok", false));
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                softWrapTrailingSpace, 0, 1, 80, Mode.SINGLE_LINE))
+                .isEqualTo("cd /home/mohab/projects/worktrees/pdca-docs-chaos-term inal && echo ok");
+
+        // Tab-stripped <<-EOF heredoc (spaces before EOF must NOT close it).
+        String tabHeredoc =
+                "cat <<-EOF\n"
+                        + "\tline 1\n"
+                        + "  EOF\n"
+                        + "\tEOF\n"
+                        + "echo next\n"
+                        + "  && echo end";
+        Assertions.assertThat(TerminalCopyFormatter.format(tabHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<-EOF\n\tline 1\n  EOF\n\tEOF\necho next && echo end");
+
+        // Unquoted <<EOF heredoc + trailing backslash line preservation inside body + multiple FIFO heredocs.
+        String unquotedAndMultiHeredoc =
+                "cat <<EOF\n"
+                        + "line 1\\\n"
+                        + "line 2\n"
+                        + "EOF\n"
+                        + "diff <(cat <<'FIRST') <(cat <<-'SECOND')\n"
+                        + "alpha\n"
+                        + "FIRST\n"
+                        + "\tbeta\n"
+                        + "\tSECOND\n"
+                        + "echo done";
+        Assertions.assertThat(TerminalCopyFormatter.format(unquotedAndMultiHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "cat <<EOF\n"
+                                + "line 1\\\n"
+                                + "line 2\n"
+                                + "EOF\n"
+                                + "diff <(cat <<'FIRST') <(cat <<-'SECOND')\n"
+                                + "alpha\n"
+                                + "FIRST\n"
+                                + "\tbeta\n"
+                                + "\tSECOND\n"
+                                + "echo done");
+
+        // Heredoc opener on a backslash-continued line waits until logical command line ends.
+        String backslashBeforeHeredoc =
+                "gh pr create \\\n"
+                        + "  --body-file - <<'EOF' \\\n"
+                        + "  --title \"hi\"\n"
+                        + "body line\n"
+                        + "EOF\n"
+                        + "echo done";
+        Assertions.assertThat(TerminalCopyFormatter.format(backslashBeforeHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "gh pr create --body-file - <<'EOF' --title \"hi\"\n"
+                                + "body line\n"
+                                + "EOF\n"
+                                + "echo done");
+
+        // Negative cases: non-wrapped commands/paths must NOT splice without space.
+        String[][] separateCases = {
+            {"cd /tmp", "echo hi", "cd /tmp echo hi"},
+            {"ls /home/mohab/projects", "git status", "ls /home/mohab/projects git status"},
+            {"ls /home/mohab/projects/worktrees", "foo", "ls /home/mohab/projects/worktrees foo"},
+            {"  cd /home/mohab/projects/worktrees", "  --help", "cd /home/mohab/projects/worktrees --help"},
+            {"   /home/dev/projects/chaos-engine", "   worktree prune", "/home/dev/projects/chaos-engine worktree prune"},
+            // P1-1 concrete negative repros at terminalCols=80:
+            {"mv /home/dev/projects/my-app", "backup", "mv /home/dev/projects/my-app backup"},
+            {"ls /home/mohab/projects/my-worktrees", "foo", "ls /home/mohab/projects/my-worktrees foo"},
+            {"git -C /home/dev/projects/chaos-engine", "ls-files", "git -C /home/dev/projects/chaos-engine ls-files"},
+            {"git -C /home/dev/projects/chaos-engine", "rev-list HEAD", "git -C /home/dev/projects/chaos-engine rev-list HEAD"},
+            {"git -C /home/dev/projects/chaos-engine", "show-ref", "git -C /home/dev/projects/chaos-engine show-ref"},
+            {"cd /home/dev/projects/worktrees", "uv run pytest", "cd /home/dev/projects/worktrees uv run pytest"},
+            {"cd /home/dev/projects/worktrees", "  uv run pytest", "cd /home/dev/projects/worktrees uv run pytest"},
+            {"Directory: /home/dev/projects/chaos-terminal", "total 42", "Directory: /home/dev/projects/chaos-terminal total 42"},
+            {"cp /home/dev/projects/my-app", "  backup", "cp /home/dev/projects/my-app backup"},
+            {"mv /a/b", "c", "mv /a/b c"},
+            // R2 P1: compound lines starting with "cd " must NOT splice via hangingPathWrap.
+            {"cd /tmp && git -C /home/dev/projects/chaos-engine", "  status", "cd /tmp && git -C /home/dev/projects/chaos-engine status"},
+            {"cd /tmp && mv /home/dev/projects/my-app", "  backup", "cd /tmp && mv /home/dev/projects/my-app backup"},
+            {"cd /tmp; ls /home/dev/projects/worktrees", "  foo", "cd /tmp; ls /home/dev/projects/worktrees foo"},
+        };
+        for (String[] c : separateCases) {
+            List<StyledLine> rows =
+                    List.of(
+                            TerminalCopyFormatter.plainStyledLine(1L, c[0], false),
+                            TerminalCopyFormatter.plainStyledLine(2L, c[1], false));
+            Assertions.assertThat(TerminalCopyFormatter.formatLines(rows, 0, 1, 80, Mode.SINGLE_LINE))
+                    .as("%s", "Must keep space for: " + c[0] + " + " + c[1])
+                    .isEqualTo(c[2]);
+        }
+        // Directory label must NOT splice via effectiveWrapCols below minFullWidth.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "Directory: /home/dev/projects/chaos-terminal", false),
+                                        TerminalCopyFormatter.plainStyledLine(2L, "total 42", false)),
+                                0,
+                                1,
+                                48,
+                                Mode.SINGLE_LINE))
+                .isEqualTo("Directory: /home/dev/projects/chaos-terminal total 42");
+        // SMART_MULTILINE non-fusion for non-wrapped extensionless paths.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "mv /home/dev/projects/my-app", false),
+                                        TerminalCopyFormatter.plainStyledLine(2L, "backup", false)),
+                                0,
+                                1,
+                                80,
+                                Mode.SMART_MULTILINE))
+                .isEqualTo("mv /home/dev/projects/my-app\nbackup");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "Directory: /home/dev/projects/chaos-terminal", false),
+                                        TerminalCopyFormatter.plainStyledLine(2L, "total 42", false)),
+                                0,
+                                1,
+                                80,
+                                Mode.SMART_MULTILINE))
+                .isEqualTo("Directory: /home/dev/projects/chaos-terminal\ntotal 42");
+
+        // P2-6: 1-char wrapped path tail splices under softWrap / hangingPathWrap.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "  cd /home/mohab/projects/worktrees/pdca-docs-chaos-termina", true),
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                2L, "  l && echo ok", false)),
+                                0,
+                                1,
+                                80,
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && echo ok");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "cd /home/mohab/projects/worktrees/pdca-docs-chaos-termina", false),
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                2L, "  l && echo ok", false)),
+                                0,
+                                1,
+                                80,
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cd /home/mohab/projects/worktrees/pdca-docs-chaos-terminal && echo ok");
+
+        // P1-2: backslash-escaped, double-quoted, spaced, and hyphenated/dot heredoc delimiters.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<\\EOF\nbody\nEOF\necho after\n  && echo ok", Mode.SINGLE_LINE))
+                .isEqualTo("cat <<\\EOF\nbody\nEOF\necho after && echo ok");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<-\\EOF\n\tbody\n  EOF\n\tEOF\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("cat <<-\\EOF\n\tbody\n  EOF\n\tEOF\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<\"EOF\"\nbody\nEOF\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("cat <<\"EOF\"\nbody\nEOF\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat << 'EOF'\nbody\nEOF\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("cat << 'EOF'\nbody\nEOF\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<'END-OF-FILE'\nbody\nEND-OF-FILE\necho after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'END-OF-FILE'\nbody\nEND-OF-FILE\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<END-OF-FILE\nbody\nEND-OF-FILE\necho after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cat <<END-OF-FILE\nbody\nEND-OF-FILE\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<END.1\nbody\nEND.1\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("cat <<END.1\nbody\nEND.1\necho after");
+
+        // P3-7: <<'EOF'#foo keeps delimiter EOF#foo; backtick ends delimiter.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<'EOF'#foo\nbody\nEOF\nstill body\nEOF#foo\necho after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'#foo\nbody\nEOF\nstill body\nEOF#foo\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "echo `cat <<'EOF'`\nbody\nEOF\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("echo `cat <<'EOF'`\nbody\nEOF\necho after");
+
+        // P1-3: arithmetic left-shift does NOT trigger heredoc mode.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "echo $((1 << n))\nnext line", Mode.SINGLE_LINE))
+                .isEqualTo("echo $((1 << n)) next line");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "((1 << n))\nnext line", Mode.SINGLE_LINE))
+                .isEqualTo("((1 << n)) next line");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "echo $(( (1 << n) + 1 )) && cat <<'EOF'\nbody\nEOF\necho after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo("echo $(( (1 << n) + 1 )) && cat <<'EOF'\nbody\nEOF\necho after");
+        // R2 P2: multi-line arithmetic left-shift across backslash continuation + space-free for((.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "echo $((1 \\\n  << n))\necho after", Mode.SINGLE_LINE))
+                .isEqualTo("echo $((1 << n)) echo after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "for((i=0; i<(1<<n); i++)); do\n  echo $i\ndone", Mode.SINGLE_LINE))
+                .isEqualTo("for((i=0; i<(1<<n); i++)); do echo $i done");
+
+        // P1-4: apostrophe in # comment does NOT poison activeQuote before heredoc.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "echo hi # don't skip\ncat <<'EOF'\nbody\nEOF\necho after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo("echo hi # don't skip cat <<'EOF'\nbody\nEOF\necho after");
+        // P1-4: soft-wrapped or open-quote opener joins before entering heredoc body.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.formatLines(
+                                List.of(
+                                        TerminalCopyFormatter.plainStyledLine(
+                                                1L, "cat <<'EOF' && echo ", true),
+                                        TerminalCopyFormatter.plainStyledLine(2L, "done", false),
+                                        TerminalCopyFormatter.plainStyledLine(3L, "body line", false),
+                                        TerminalCopyFormatter.plainStyledLine(4L, "EOF", false),
+                                        TerminalCopyFormatter.plainStyledLine(5L, "echo after", false)),
+                                0,
+                                4,
+                                80,
+                                Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF' && echo done\nbody line\nEOF\necho after");
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "gh pr create --body-file - <<'EOF' --title \"hello\n"
+                                        + "world\"\n"
+                                        + "body line\n"
+                                        + "EOF\n"
+                                        + "echo after",
+                                Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "gh pr create --body-file - <<'EOF' --title \"hello world\"\n"
+                                + "body line\n"
+                                + "EOF\n"
+                                + "echo after");
+
+        // P2-5: TUI-boxed heredoc strips opener gutter margin spaces while preserving inner indent.
+        String tuiBoxHeredoc =
+                "│  cat <<'EOF'   │\n"
+                        + "│  body line     │\n"
+                        + "│    indented    │\n"
+                        + "│  EOF           │\n"
+                        + "│  echo after    │\n"
+                        + "│    && echo ok  │";
+        Assertions.assertThat(TerminalCopyFormatter.format(tuiBoxHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'\nbody line\n  indented\nEOF\necho after && echo ok");
+        // R2 P2: indented TUI opener, indented literal EOF, partial-gutter drag, trailing-only gutter.
+        String indentedTuiOpener =
+                "│  gh pr create \\\n"
+                        + "│    --body-file - <<'EOF' │\n"
+                        + "│  body line               │\n"
+                        + "│    EOF                   │\n"
+                        + "│  EOF                     │\n"
+                        + "│  echo after              │";
+        Assertions.assertThat(TerminalCopyFormatter.format(indentedTuiOpener, Mode.SINGLE_LINE))
+                .isEqualTo(
+                        "gh pr create --body-file - <<'EOF'\n"
+                                + "body line\n"
+                                + "  EOF\n"
+                                + "EOF\n"
+                                + "echo after");
+        String partialGutterDrag =
+                "│  cat <<'EOF' │\n"
+                        + "│  line 1      │\n"
+                        + "  line 2\n"
+                        + "  EOF";
+        Assertions.assertThat(TerminalCopyFormatter.format(partialGutterDrag, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'\n  line 1\n  line 2\n  EOF");
+        String trailingOnlyGutterHeredoc =
+                "│  cat <<'EOF' │\n"
+                        + "  diagram │\n"
+                        + "│  EOF         │";
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(trailingOnlyGutterHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'\n  diagram\n  EOF");
+
+        // Unclosed heredoc preserves body newlines cleanly.
+        Assertions.assertThat(
+                        TerminalCopyFormatter.format(
+                                "cat <<'EOF'\nline 1\n\nline 2", Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'\nline 1\n\nline 2");
+
+        // Negative cases: << inside quotes, comments, mismatched quotes, and <<< here-strings must NOT trigger heredoc mode.
+        String quotedHeredoc = "echo \"<<'EOF'\"\nnext line\nEOF";
+        Assertions.assertThat(TerminalCopyFormatter.format(quotedHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("echo \"<<'EOF'\" next line EOF");
+        String singleQuotedHeredoc = "echo '<<EOF'\nnext line\nEOF";
+        Assertions.assertThat(TerminalCopyFormatter.format(singleQuotedHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("echo '<<EOF' next line EOF");
+        String commentHeredoc = "echo hi # <<EOF\nnext line\nEOF";
+        Assertions.assertThat(TerminalCopyFormatter.format(commentHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("echo hi # <<EOF next line EOF");
+        String mismatchedHeredoc = "cat <<EOF'\nnext line\nEOF";
+        Assertions.assertThat(TerminalCopyFormatter.format(mismatchedHeredoc, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<EOF' next line EOF");
+        String hereString = "cat <<< \"hello\"\nnext line";
+        Assertions.assertThat(TerminalCopyFormatter.format(hereString, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<< \"hello\" next line");
+
+        // Leading blank line inside heredoc body is preserved, trailing blank line after EOF is trimmed.
+        String leadingAndTrailingBlank = "cat <<'EOF'\n\nfirst\nEOF\n\n";
+        Assertions.assertThat(TerminalCopyFormatter.format(leadingAndTrailingBlank, Mode.SINGLE_LINE))
+                .isEqualTo("cat <<'EOF'\n\nfirst\nEOF");
+    }
 }
