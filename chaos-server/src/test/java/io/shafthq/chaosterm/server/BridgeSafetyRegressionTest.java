@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.testng.SkipException;
@@ -50,8 +51,9 @@ public final class BridgeSafetyRegressionTest {
                 }
                 continue;
             }
+            Process p = null;
             try {
-                Process p = new ProcessBuilder(
+                p = new ProcessBuilder(
                                 cand, "-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.Major")
                         .redirectErrorStream(true)
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -66,11 +68,63 @@ public final class BridgeSafetyRegressionTest {
                     pwshLookupDone = true;
                     return cand;
                 }
-            } catch (Exception ignored) {
+            } catch (InterruptedException ie) {
+                if (p != null) {
+                    p.destroyForcibly();
+                }
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException | SecurityException ignored) {
             }
         }
         pwshLookupDone = true;
         return null;
+    }
+
+    private record ProcessRunResult(int exitCode, String output) {
+    }
+
+    private static ProcessRunResult runProcessDrainingOutput(
+            ProcessBuilder pb, long timeoutSeconds, String timeoutFailureMsg) throws Exception {
+        Process p = pb.redirectErrorStream(true).start();
+        AtomicReference<byte[]> captured = new AtomicReference<>(new byte[0]);
+        AtomicReference<IOException> readErr = new AtomicReference<>();
+        Thread drainer = new Thread(
+                () -> {
+                    try (InputStream in = p.getInputStream()) {
+                        captured.set(in.readAllBytes());
+                    } catch (IOException ioe) {
+                        readErr.set(ioe);
+                    }
+                },
+                "bridge-test-stdout-drain");
+        drainer.setDaemon(true);
+        drainer.start();
+        boolean finished;
+        try {
+            finished = p.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            p.destroyForcibly();
+            drainer.join(2_000L);
+            Thread.currentThread().interrupt();
+            throw ie;
+        }
+        if (!finished) {
+            p.destroyForcibly();
+            drainer.join(2_000L);
+            String partial = new String(captured.get(), StandardCharsets.UTF_8);
+            Assertions.fail(timeoutFailureMsg + (partial.isEmpty() ? "" : ("\npartial output:\n" + partial)));
+        }
+        try {
+            drainer.join(5_000L);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw ie;
+        }
+        if (readErr.get() != null) {
+            throw readErr.get();
+        }
+        return new ProcessRunResult(p.exitValue(), new String(captured.get(), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -192,16 +246,14 @@ public final class BridgeSafetyRegressionTest {
                     "Write-Output 'WIN_TOK_CONSUME_OK'");
             Files.writeString(driver, script, StandardCharsets.UTF_8);
 
-            Process p = new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString())
-                    .redirectErrorStream(true)
-                    .start();
-            if (!p.waitFor(PWSH_ADD_TYPE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                Assertions.fail("pwsh ReadAndConsumeTokenFile runtime test timed out");
-            }
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            Assertions.assertThat(p.exitValue()).as("%s", "pwsh failed: " + out).isEqualTo(0);
-            Assertions.assertThat(out.contains("WIN_TOK_CONSUME_OK")).as("%s", "Missing OK marker: " + out).isTrue();
+            ProcessRunResult res = runProcessDrainingOutput(
+                    new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString()),
+                    PWSH_ADD_TYPE_TIMEOUT_SECONDS,
+                    "pwsh ReadAndConsumeTokenFile runtime test timed out");
+            Assertions.assertThat(res.exitCode()).as("%s", "pwsh failed: " + res.output()).isEqualTo(0);
+            Assertions.assertThat(res.output().contains("WIN_TOK_CONSUME_OK"))
+                    .as("%s", "Missing OK marker: " + res.output())
+                    .isTrue();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -279,16 +331,14 @@ public final class BridgeSafetyRegressionTest {
                     "Write-Output 'CONPTY_FILTER_OK'");
             Files.writeString(driver, script, StandardCharsets.UTF_8);
 
-            Process p = new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString())
-                    .redirectErrorStream(true)
-                    .start();
-            if (!p.waitFor(PWSH_ADD_TYPE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                Assertions.fail("pwsh FilterConPtyPrivateModes test timed out");
-            }
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            Assertions.assertThat(p.exitValue()).as("%s", "pwsh failed: " + out).isEqualTo(0);
-            Assertions.assertThat(out.contains("CONPTY_FILTER_OK")).as("%s", "Missing OK marker: " + out).isTrue();
+            ProcessRunResult res = runProcessDrainingOutput(
+                    new ProcessBuilder(pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString()),
+                    PWSH_ADD_TYPE_TIMEOUT_SECONDS,
+                    "pwsh FilterConPtyPrivateModes test timed out");
+            Assertions.assertThat(res.exitCode()).as("%s", "pwsh failed: " + res.output()).isEqualTo(0);
+            Assertions.assertThat(res.output().contains("CONPTY_FILTER_OK"))
+                    .as("%s", "Missing OK marker: " + res.output())
+                    .isTrue();
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -323,16 +373,13 @@ public final class BridgeSafetyRegressionTest {
             Files.writeString(driver, prefix + "\nWrite-Output 'SHOULD_NOT_REACH'\nexit 0\n", StandardCharsets.UTF_8);
 
             ProcessBuilder pb = new ProcessBuilder(
-                            pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString(), "-Port", "12345")
-                    .redirectErrorStream(true);
+                    pwsh, "-NoProfile", "-NonInteractive", "-File", driver.toString(), "-Port", "12345");
             pb.environment().put(DesktopTerminalLauncher.ENV_ATTACH_TOKEN_FILE, link.toString());
-            Process p = pb.start();
-            if (!p.waitFor(PWSH_GUARD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                Assertions.fail("pwsh ReparsePoint guard test timed out");
-            }
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            Assertions.assertThat(p.exitValue()).as("%s", "Expected exit 78 for symlink token file; out=" + out).isEqualTo(78);
+            ProcessRunResult res = runProcessDrainingOutput(
+                    pb, PWSH_GUARD_TIMEOUT_SECONDS, "pwsh ReparsePoint guard test timed out");
+            Assertions.assertThat(res.exitCode())
+                    .as("%s", "Expected exit 78 for symlink token file; out=" + res.output())
+                    .isEqualTo(78);
             Assertions.assertThat(Files.isSymbolicLink(link)).as("%s", "Rejected symlink must NOT be deleted").isTrue();
             Assertions.assertThat(Files.exists(target)).as("%s", "Target of rejected symlink must NOT be deleted").isTrue();
         } finally {
@@ -347,18 +394,41 @@ public final class BridgeSafetyRegressionTest {
             script = Path.of("scripts", "test_bridge_safety.py");
         }
         Assertions.assertThat(Files.isRegularFile(script)).as("%s", "Missing scripts/test_bridge_safety.py").isTrue();
-        Process p = new ProcessBuilder(
+        ProcessRunResult res = runProcessDrainingOutput(
+                new ProcessBuilder(
                         PtySessionManager.resolvePython3BinaryPath(),
                         "-u",
-                        script.toAbsolutePath().normalize().toString())
-                .redirectErrorStream(true)
-                .start();
-        if (!p.waitFor(120, TimeUnit.SECONDS)) {
-            p.destroyForcibly();
-            Assertions.fail("scripts/test_bridge_safety.py timed out");
+                        script.toAbsolutePath().normalize().toString()),
+                120L,
+                "scripts/test_bridge_safety.py timed out");
+        Assertions.assertThat(res.exitCode())
+                .as("%s", "Python bridge safety suite failed:\n" + res.output())
+                .isEqualTo(0);
+    }
+
+    @Test
+    public void drainBeforeWaitForAvoidsPipeBufferDeadlockAndRestoresInterrupt() throws Exception {
+        String python = PtySessionManager.resolvePython3BinaryPath();
+        // Emit 256 KiB (> 64 KiB OS pipe buffer) so waitFor-before-drain would deadlock.
+        ProcessRunResult burst = runProcessDrainingOutput(
+                new ProcessBuilder(python, "-c", "import sys; sys.stdout.write('X' * (256 * 1024)); sys.stdout.flush()"),
+                15L,
+                "256 KiB stdout burst timed out (pipe deadlock)");
+        Assertions.assertThat(burst.exitCode()).isEqualTo(0);
+        Assertions.assertThat(burst.output().length()).isEqualTo(256 * 1024);
+
+        // Pre-interrupted thread must throw InterruptedException, preserve interrupt flag, and destroy child.
+        Thread.currentThread().interrupt();
+        try {
+            Assertions.assertThatThrownBy(() -> runProcessDrainingOutput(
+                            new ProcessBuilder(python, "-c", "import time; time.sleep(30)"),
+                            15L,
+                            "interrupted child should not time out"))
+                    .isInstanceOf(InterruptedException.class);
+            Assertions.assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
         }
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        Assertions.assertThat(p.exitValue()).as("%s", "Python bridge safety suite failed:\n" + out).isEqualTo(0);
     }
 
     private static void deleteRecursively(Path root) {

@@ -376,7 +376,22 @@ public final class CompanionHudLiveSourceTest {
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx -y chrome-devtools-mcp@1.2.3")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx -y chrome-devtools-mcp@1.2.3 --docs foo@latest")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@abc1234")).isFalse();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@0123456789abcdef0123456789abcdef01234567")).isFalse();
         Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("uvx --from=git+https://github.com/org/repo.git@sha256:0123456789abcdef my-mcp")).isFalse();
+
+        // #379: Mutable branch refs starting with >=7 hex chars MUST NOT pass as commit pins
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@deadbeef-main")).isTrue();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@deadbeef/feature")).isTrue();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@abcdef1234567890abcdef1234567890abcdef123")).isTrue();
+        Assertions.assertThat(CompanionHudLiveSource.looksUnpinned("npx git+https://github.com/org/repo.git@abc123")).isTrue();
+
+        // #379: GNU env -C / --chdir flag parsing must skip directory argument and still inspect launcher
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env -C /tmp npx -y chdir-mcp@latest", java.util.Set.of()))
+                .isEqualTo("chdir-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env --chdir /tmp uvx chdir-py-mcp@latest", java.util.Set.of()))
+                .isEqualTo("chdir-py-mcp@latest");
+        Assertions.assertThat(CompanionHudLiveSource.findUnpinnedMcpPackage("env --chdir=/tmp npx -y eq-mcp@latest", java.util.Set.of()))
+                .isEqualTo("eq-mcp@latest");
     }
 
     @Test

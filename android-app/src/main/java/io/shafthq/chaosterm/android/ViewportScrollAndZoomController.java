@@ -1514,6 +1514,10 @@ final class ViewportScrollAndZoomController {
         if (widthChanged) {
             stableNonImeFrameHeightPx = 0;
         }
+        // #380: Clear any pending zero-SIGWINCH header latch when a non-height-only or
+        // unmeasured layout arrives so a zero-delta pill toggle cannot suppress a later
+        // real split-screen height resize.
+        suppressZeroSigwinchHeaderResize = false;
         cancelPendingHeightOnlyResize();
         recalculateViewportAndArbitrate(false, false);
         if (wasUnmeasured && viewportMeasured) {

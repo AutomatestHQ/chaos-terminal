@@ -836,7 +836,12 @@ public final class CompanionHudLiveSource {
                     i++;
                     break;
                 }
-                if ("-u".equals(tok) || "-c".equals(tok) || "-S".equals(tok)) {
+                if ("-u".equals(tok)
+                        || "-C".equals(tok)
+                        || "-S".equals(tok)
+                        || "--unset".equals(tok)
+                        || "--chdir".equals(tok)
+                        || "--split-string".equals(tok)) {
                     i += 2;
                     continue;
                 }
@@ -882,20 +887,30 @@ public final class CompanionHudLiveSource {
         if (pathStart < 0) {
             return false;
         }
-        int at = lowerGitSpec.lastIndexOf('@');
-        if (at <= pathStart || at + 7 >= lowerGitSpec.length()) {
+        int end = lowerGitSpec.length();
+        int hashIdx = lowerGitSpec.indexOf('#', pathStart);
+        if (hashIdx >= 0 && hashIdx < end) {
+            end = hashIdx;
+        }
+        int queryIdx = lowerGitSpec.indexOf('?', pathStart);
+        if (queryIdx >= 0 && queryIdx < end) {
+            end = queryIdx;
+        }
+        int at = lowerGitSpec.lastIndexOf('@', end - 1);
+        if (at <= pathStart) {
             return false;
         }
-        int hex = 0;
-        for (int i = at + 1; i < lowerGitSpec.length(); i++) {
+        int refLen = end - (at + 1);
+        if (refLen < 7 || refLen > 40) {
+            return false;
+        }
+        for (int i = at + 1; i < end; i++) {
             char c = lowerGitSpec.charAt(i);
-            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-                hex++;
-            } else {
-                break;
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
             }
         }
-        return hex >= 7;
+        return true;
     }
 
     private static long readPpid(Path statPath) {

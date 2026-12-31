@@ -211,6 +211,17 @@ public final class CompanionHudAndApprovalUiTest {
         Assertions.assertThat(viewport.contains("void suppressNextHeaderHeightResizeForZeroSigwinchPill()")).isTrue();
         Assertions.assertThat(viewport.contains("suppressZeroSigwinchHeaderResize")).isTrue();
         Assertions.assertThat(viewport.contains("setZeroSigwinchHeaderHeightProvider(")).isTrue();
+        // #380: Non-height-only or unmeasured layout pass MUST clear suppressZeroSigwinchHeaderResize latch
+        int postLayoutIdx = viewport.indexOf("private void executeCoalescedPostLayoutSync()");
+        int nonHeightBranchIdx = viewport.indexOf("if (widthChanged)", postLayoutIdx);
+        int clearLatchIdx = viewport.indexOf("suppressZeroSigwinchHeaderResize = false;", nonHeightBranchIdx);
+        int cancelPendingIdx = viewport.indexOf("cancelPendingHeightOnlyResize();", nonHeightBranchIdx);
+        Assertions.assertThat(postLayoutIdx).isGreaterThan(0);
+        Assertions.assertThat(nonHeightBranchIdx).isGreaterThan(postLayoutIdx);
+        Assertions.assertThat(clearLatchIdx)
+                .as("#380: executeCoalescedPostLayoutSync must clear suppressZeroSigwinchHeaderResize on !heightOnlyChange")
+                .isGreaterThan(nonHeightBranchIdx)
+                .isLessThan(cancelPendingIdx);
 
         // Pure-JVM verification of zero-SIGWINCH header-slot height accounting across pill toggle,
         // IME visible, and real window resize transitions.
