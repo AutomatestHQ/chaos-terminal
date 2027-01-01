@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -139,8 +140,12 @@ public final class ChaosTerminalVersion {
       if (isValidVersion(fromEnv)) return stripV(fromEnv);
       String metaEnv = env.get(ENV_RELEASE_META_PATH);
       if (metaEnv != null && !metaEnv.trim().isEmpty()) {
-        String v = readVersionFromRegularFile(Paths.get(metaEnv.trim()));
-        if (isValidVersion(v)) return stripV(v);
+        try {
+          String v = readVersionFromRegularFile(Paths.get(metaEnv.trim()));
+          if (isValidVersion(v)) return stripV(v);
+        } catch (InvalidPathException ignored) {
+          // Malformed Tier-2 path falls through cleanly to Tier 3..5.
+        }
       }
     }
     if (releaseMetaFile != null) {
@@ -174,6 +179,15 @@ public final class ChaosTerminalVersion {
   private static String stripV(String raw) {
     String t = raw.trim();
     return t.startsWith("v") ? t.substring(1) : t;
+  }
+
+  /**
+   * Reads and validates the canonical {@code version} string from a single {@code RELEASE_META.json}
+   * regular file using {@link LinkOption#NOFOLLOW_LINKS} ({@code O_NOFOLLOW}) and a 64 KiB cap.
+   * Returns {@code null} when missing, symlinked, oversized, or invalid.
+   */
+  public static String readReleaseMetaVersion(Path releaseMetaFile) {
+    return readVersionFromRegularFile(releaseMetaFile);
   }
 
   /**

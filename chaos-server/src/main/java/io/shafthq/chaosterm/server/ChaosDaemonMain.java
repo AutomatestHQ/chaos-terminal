@@ -20,17 +20,25 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.CodeSource;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.ProtectionDomain;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -64,13 +72,158 @@ import javax.net.ssl.SSLContext;
 public final class ChaosDaemonMain {
 
     public static final String VERSION = "4.3.5";
+    public static final String RELEASE_META_FILENAME = "RELEASE_META.json";
+    private static final String CACHED_ADJACENT_RELEASE_META_VERSION =
+            readAdjacentReleaseMetaVersionOnce();
+    private static final String CACHED_SYSTEM_ENV_VERSION =
+            runtimeVersion(System.getenv(), CACHED_ADJACENT_RELEASE_META_VERSION);
 
     public static String runtimeVersion() {
-        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(VERSION);
+        return CACHED_SYSTEM_ENV_VERSION;
     }
 
     public static String runtimeVersion(Map<String, String> env) {
-        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(env, null, VERSION);
+        return runtimeVersion(env, CACHED_ADJACENT_RELEASE_META_VERSION);
+    }
+
+    static String runtimeVersion(Map<String, String> env, String cachedTier3Version) {
+        if (env != null) {
+            String fromEnv = env.get(io.shafthq.chaosterm.core.ChaosTerminalVersion.ENV_DERIVED_VERSION);
+            if (io.shafthq.chaosterm.core.ChaosTerminalVersion.isValidVersion(fromEnv)) {
+                return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(env, null, VERSION);
+            }
+            String metaEnv = env.get(io.shafthq.chaosterm.core.ChaosTerminalVersion.ENV_RELEASE_META_PATH);
+            if (metaEnv != null && !metaEnv.trim().isEmpty()) {
+                try {
+                    String fromMetaEnv = io.shafthq.chaosterm.core.ChaosTerminalVersion.readReleaseMetaVersion(
+                            Path.of(metaEnv.trim()));
+                    if (io.shafthq.chaosterm.core.ChaosTerminalVersion.isValidVersion(fromMetaEnv)) {
+                        return fromMetaEnv;
+                    }
+                } catch (InvalidPathException ignored) {
+                    // Malformed Tier-2 path falls through cleanly to Tier 3..5.
+                }
+            }
+        }
+        if (io.shafthq.chaosterm.core.ChaosTerminalVersion.isValidVersion(cachedTier3Version)) {
+            return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(
+                    Map.of(io.shafthq.chaosterm.core.ChaosTerminalVersion.ENV_DERIVED_VERSION, cachedTier3Version),
+                    null,
+                    VERSION);
+        }
+        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(Map.of(), null, VERSION);
+    }
+
+    static String runtimeVersion(Map<String, String> env, Path adjacentReleaseMetaPath) {
+        return io.shafthq.chaosterm.core.ChaosTerminalVersion.resolveVersion(
+                env, adjacentReleaseMetaPath, VERSION);
+    }
+
+    private static String readAdjacentReleaseMetaVersionOnce() {
+        Path adjacent = resolveAdjacentReleaseMetaPath();
+        return adjacent != null
+                ? io.shafthq.chaosterm.core.ChaosTerminalVersion.readReleaseMetaVersion(adjacent)
+                : null;
+    }
+
+    static Path resolveAdjacentReleaseMetaPath() {
+        try {
+            ProtectionDomain pd = ChaosDaemonMain.class.getProtectionDomain();
+            CodeSource cs = pd != null ? pd.getCodeSource() : null;
+            return resolveAdjacentReleaseMetaPath(cs != null ? cs.getLocation() : null);
+        } catch (SecurityException ex) {
+            return null;
+        }
+    }
+
+    static Path resolveAdjacentReleaseMetaPath(URL codeLocation) {
+        if (codeLocation == null) {
+            return null;
+        }
+        try {
+            URI targetUri;
+            String protocol = codeLocation.getProtocol();
+            if ("file".equalsIgnoreCase(protocol)) {
+                targetUri = codeLocation.toURI();
+            } else if ("jar".equalsIgnoreCase(protocol)) {
+                String spec = codeLocation.getFile();
+                int bang = spec != null ? spec.indexOf("!/") : -1;
+                if (bang <= 0) {
+                    return null;
+                }
+                targetUri = URI.create(spec.substring(0, bang));
+                if (!"file".equalsIgnoreCase(targetUri.getScheme())) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+            if (targetUri.isOpaque()
+                    || (targetUri.getRawAuthority() != null && !targetUri.getRawAuthority().isEmpty())
+                    || targetUri.getRawQuery() != null
+                    || targetUri.getRawFragment() != null) {
+                return null;
+            }
+            String rawPath = targetUri.getRawPath();
+            String decodedPath = targetUri.getPath();
+            if (rawPath == null
+                    || rawPath.startsWith("//")
+                    || decodedPath == null
+                    || decodedPath.startsWith("//")
+                    || decodedPath.indexOf('\\') >= 0) {
+                return null;
+            }
+            Path codePath = Path.of(targetUri);
+            if (codePath.toString().startsWith("\\\\")) {
+                return null;
+            }
+            Path fileName = codePath.getFileName();
+            if (fileName == null || !fileName.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                return null;
+            }
+            Path parent = codePath.getParent();
+            if (parent == null) {
+                return null;
+            }
+            Path candidate = parent.resolve(RELEASE_META_FILENAME);
+            boolean posix = codePath.getFileSystem().supportedFileAttributeViews().contains("posix");
+            if (posix) {
+                PosixFileAttributes jarAttrs = Files.readAttributes(
+                        codePath, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                PosixFileAttributes parentAttrs = Files.readAttributes(
+                        parent, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                PosixFileAttributes metaAttrs = Files.readAttributes(
+                        candidate, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!jarAttrs.isRegularFile() || jarAttrs.isSymbolicLink()
+                        || !parentAttrs.isDirectory() || parentAttrs.isSymbolicLink()
+                        || !metaAttrs.isRegularFile() || metaAttrs.isSymbolicLink()
+                        || parentAttrs.permissions().contains(PosixFilePermission.OTHERS_WRITE)
+                        || jarAttrs.permissions().contains(PosixFilePermission.OTHERS_WRITE)
+                        || metaAttrs.permissions().contains(PosixFilePermission.OTHERS_WRITE)) {
+                    return null;
+                }
+            } else {
+                BasicFileAttributes jarAttrs = Files.readAttributes(
+                        codePath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                BasicFileAttributes parentAttrs = Files.readAttributes(
+                        parent, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                BasicFileAttributes metaAttrs = Files.readAttributes(
+                        candidate, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!jarAttrs.isRegularFile() || jarAttrs.isSymbolicLink()
+                        || !parentAttrs.isDirectory() || parentAttrs.isSymbolicLink()
+                        || !metaAttrs.isRegularFile() || metaAttrs.isSymbolicLink()) {
+                    return null;
+                }
+            }
+            return candidate;
+        } catch (IOException | URISyntaxException | IllegalArgumentException | SecurityException ex) {
+            return null;
+        }
+    }
+
+    static String formatStartupSelfCheckBanner(String version, String spkiPrefix) {
+        return "[chaos-terminal] ChaosTerminal server v" + version
+                + " startup self-check OK (mTLS 1.3, server SPKI=" + spkiPrefix + "...)";
     }
     public static final int DEFAULT_PORT = RuntimeDaemonConfig.DEFAULT_PORT;
     public static final int DEFAULT_RELAY_PORT = RuntimeDaemonConfig.DEFAULT_RELAY_PORT;
@@ -433,7 +586,7 @@ public final class ChaosDaemonMain {
         }
 
         try {
-            startAndBlock(config, runtimeConfig, hardwareGuard, out, err);
+            startAndBlock(config, runtimeConfig, hardwareGuard, safeEnv, out, err);
             return EX_OK;
         } catch (SecurityException e) {
             err.println("SECURITY ABORT: " + ServerRetrospectiveStore.redactSensitiveTokens(e.getMessage()));
@@ -1653,8 +1806,10 @@ public final class ChaosDaemonMain {
             BuildLockConfig config,
             RuntimeDaemonConfig runtimeConfig,
             HostHardwareGuard hardwareGuard,
+            Map<String, String> env,
             PrintStream out,
             PrintStream err) throws IOException, GeneralSecurityException, InterruptedException {
+        final String daemonVersion = runtimeVersion(env);
         // 1. Enforce workstation hardware lock BEFORE touching keystores or sockets!
         hardwareGuard.verifyOrAbort();
 
@@ -1676,8 +1831,7 @@ public final class ChaosDaemonMain {
         String spkiPrefix = serverIdentity.spkiSha256Hex().length() >= 16
                 ? serverIdentity.spkiSha256Hex().substring(0, 16)
                 : serverIdentity.spkiSha256Hex();
-        out.println("[chaos-terminal] ChaosTerminal server v" + runtimeVersion()
-                + " startup self-check OK (mTLS 1.3, server SPKI=" + spkiPrefix + "...)");
+        out.println(formatStartupSelfCheckBanner(daemonVersion, spkiPrefix));
 
         // 3. Boot hybrid Internet/LAN ARP gate, OIDC token verifier, PTY multiplexer, and server
         KernelArpMacGate arpGate = new KernelArpMacGate(config, runtimeConfig.lanOnly());
@@ -1749,6 +1903,7 @@ public final class ChaosDaemonMain {
                         latestWssUrl,
                         lastBeaconPublishAtMs,
                         lastBeaconStatus,
+                        daemonVersion,
                         out,
                         err);
             }
@@ -1764,7 +1919,8 @@ public final class ChaosDaemonMain {
                     lastBeaconPublishAtMs.get(),
                     lastBeaconStatus.get(),
                     ptyManager.listSessions(false),
-                    ptyManager.hostSudoSnapshot());
+                    ptyManager.hostSudoSnapshot(),
+                    daemonVersion);
             retroStore.recordInfo("DAEMON", "LISTENER_ACTIVE", "mTLS port=" + wsServer.boundPort());
             maybeHopControlRelay(serverIdentity, out, err);
             maybeStartStreamingLeaseHud(wsServer, stopping);
@@ -1858,10 +2014,41 @@ public final class ChaosDaemonMain {
             String beaconStatus,
             List<SessionSummary> trackedSessions,
             HostSudoSupport.Snapshot sudoSnapshot) {
+        writeRuntimeStatusFileQuietly(
+                stateDir,
+                startedAtMs,
+                directBind,
+                directPort,
+                relayPort,
+                runtimeConfig,
+                cloudflaredAlive,
+                lastBeaconAtMs,
+                beaconStatus,
+                trackedSessions,
+                sudoSnapshot,
+                runtimeVersion());
+    }
+
+    static void writeRuntimeStatusFileQuietly(
+            Path stateDir,
+            long startedAtMs,
+            String directBind,
+            int directPort,
+            int relayPort,
+            RuntimeDaemonConfig runtimeConfig,
+            boolean cloudflaredAlive,
+            long lastBeaconAtMs,
+            String beaconStatus,
+            List<SessionSummary> trackedSessions,
+            HostSudoSupport.Snapshot sudoSnapshot,
+            String daemonVersion) {
         if (stateDir == null) {
             return;
         }
         try {
+            String effectiveVersion = (daemonVersion != null && !daemonVersion.isBlank())
+                    ? daemonVersion
+                    : runtimeVersion();
             String mode = runtimeConfig.tunnelOnly()
                     ? "TUNNEL_ONLY"
                     : (runtimeConfig.lanOnly()
@@ -1869,7 +2056,7 @@ public final class ChaosDaemonMain {
                             : (runtimeConfig.internetTunnel() ? "HYBRID_MTLS_AND_TUNNEL" : "HYBRID_MTLS"));
             StringBuilder sb = new StringBuilder(480);
             sb.append("{\"version\":");
-            StrictJson.appendEscapedString(sb, runtimeVersion());
+            StrictJson.appendEscapedString(sb, effectiveVersion);
             sb.append(",\"pid\":").append(ProcessHandle.current().pid());
             sb.append(",\"startedAtMs\":").append(startedAtMs);
             sb.append(",\"updatedAtMs\":").append(System.currentTimeMillis());
@@ -1999,6 +2186,7 @@ public final class ChaosDaemonMain {
             AtomicReference<String> latestWssUrl,
             AtomicLong lastBeaconPublishAtMs,
             AtomicReference<String> lastBeaconStatus,
+            String daemonVersion,
             PrintStream out,
             PrintStream err) {
         String token = runtimeConfig.cloudflaredToken();
@@ -2035,7 +2223,10 @@ public final class ChaosDaemonMain {
                                 runtimeConfig,
                                 activeTunnelProc.get() != null && activeTunnelProc.get().isAlive(),
                                 lastBeaconPublishAtMs.get(),
-                                lastBeaconStatus.get());
+                                lastBeaconStatus.get(),
+                                List.of(),
+                                null,
+                                daemonVersion);
                     }
                 }
             }, "chaosterm-beacon-heartbeat");
@@ -2096,7 +2287,10 @@ public final class ChaosDaemonMain {
                                             runtimeConfig,
                                             handle.isAlive(),
                                             lastBeaconPublishAtMs.get(),
-                                            lastBeaconStatus.get());
+                                            lastBeaconStatus.get(),
+                                            List.of(),
+                                            null,
+                                            daemonVersion);
                                 }, "chaosterm-beacon-publish");
                                 pub.setDaemon(true);
                                 pub.start();
@@ -2111,7 +2305,10 @@ public final class ChaosDaemonMain {
                                 runtimeConfig,
                                 true,
                                 lastBeaconPublishAtMs.get(),
-                                lastBeaconStatus.get());
+                                lastBeaconStatus.get(),
+                                List.of(),
+                                null,
+                                daemonVersion);
                         URI readyUri = URI.create("http://127.0.0.1:" + st.metricsPort() + "/ready");
                         watchdog = new Thread(() -> monitorCloudflaredReadiness(
                                 handle, readyClient, readyUri, stopping, retroStore),
@@ -2155,7 +2352,10 @@ public final class ChaosDaemonMain {
                                 runtimeConfig,
                                 true,
                                 lastBeaconPublishAtMs.get(),
-                                lastBeaconStatus.get());
+                                lastBeaconStatus.get(),
+                                List.of(),
+                                null,
+                                daemonVersion);
 
                         URI readyUri = (metricsPort > 0)
                                 ? URI.create("http://127.0.0.1:" + metricsPort + "/ready")
@@ -2226,7 +2426,10 @@ public final class ChaosDaemonMain {
                                                         runtimeConfig,
                                                         handle.isAlive(),
                                                         lastBeaconPublishAtMs.get(),
-                                                        lastBeaconStatus.get());
+                                                        lastBeaconStatus.get(),
+                                                        List.of(),
+                                                        null,
+                                                        daemonVersion);
                                             }, "chaosterm-beacon-publish");
                                             pub.setDaemon(true);
                                             pub.start();
@@ -2257,7 +2460,10 @@ public final class ChaosDaemonMain {
                                 runtimeConfig,
                                 stillAlive,
                                 lastBeaconPublishAtMs.get(),
-                                lastBeaconStatus.get());
+                                lastBeaconStatus.get(),
+                                List.of(),
+                                null,
+                                daemonVersion);
                     }
                 }
                 if (!stopping.get()) {
