@@ -491,6 +491,9 @@ public final class PtySessionManager implements AutoCloseable {
         this.stateDirOverride = stateDirOverride;
         this.configuredDesktopTerminal = configuredDesktopTerminal == null ? "" : configuredDesktopTerminal.trim();
         this.retroStore = retroStore != null ? retroStore : ServerRetrospectiveStore.inMemory();
+        this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
+        this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
+        this.watchStateWriter = new WatchStateWriter(this.hookSignalReader.signalsDirectory());
         if (explicitHostSudoSupport != null) {
             this.ownedEphemeralHomeDir = null;
             this.hostSudoSupport = explicitHostSudoSupport;
@@ -514,9 +517,6 @@ public final class PtySessionManager implements AutoCloseable {
         } else {
             this.shutdownCleanupHook = null;
         }
-        this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
-        this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
-        this.watchStateWriter = new WatchStateWriter(this.hookSignalReader.signalsDirectory());
         this.mirrorSessionHost = createMirrorSessionHost();
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "chaosterm-tmux-poller");
@@ -2435,6 +2435,11 @@ public final class PtySessionManager implements AutoCloseable {
                                 Files.deleteIfExists(file);
                             } catch (IOException ignored) {
                             }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
                             return FileVisitResult.CONTINUE;
                         }
 

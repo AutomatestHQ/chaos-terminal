@@ -84,7 +84,7 @@ final class CaliberAppPairingAndStateTests: XCTestCase {
         XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki&serverSpki=\(sampleSpkiA)"))
         XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10\n&serverSpki=\(sampleSpkiA)"))
         XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&token=secret"))
-        XCTAssertNoThrow(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=[::1]&port=9443&serverSpki=\(sampleSpkiA)"))
+        XCTAssertNoThrow(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=%5B%3A%3A1%5D&port=9443&serverSpki=\(sampleSpkiA)"))
     }
 
     func testSharedCrossLanguageGoldenVectorsMatchJavaCodec() throws {

@@ -1,10 +1,12 @@
 package io.shafthq.chaosterm.core;
 
+import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.URI;
-import java.net.URLDecoder;
-import java.net.URLEncoder;
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -417,14 +419,71 @@ public final class SingleQrPairingCodec {
     }
 
     private static String urlDecode(String raw) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= raw.length()) {
+                    throw new IllegalArgumentException("pairing URI query has truncated percent escape");
+                }
+                int hi = hexNibble(raw.charAt(i + 1));
+                int lo = hexNibble(raw.charAt(i + 2));
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("pairing URI query has invalid percent escape");
+                }
+                out.write((hi << 4) | lo);
+                i += 2;
+            } else if (c < 0x80) {
+                out.write((byte) c);
+            } else {
+                byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+                out.write(utf8, 0, utf8.length);
+            }
+        }
         try {
-            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException("pairing URI query is not UTF-8");
+            return StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(out.toByteArray()))
+                    .toString();
+        } catch (CharacterCodingException ex) {
+            throw new IllegalArgumentException("pairing URI query is not valid UTF-8");
         }
     }
 
+    private static int hexNibble(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return 10 + (c - 'a');
+        }
+        if (c >= 'A' && c <= 'F') {
+            return 10 + (c - 'A');
+        }
+        return -1;
+    }
+
     private static String urlEncode(String raw) {
-        return URLEncoder.encode(raw, StandardCharsets.UTF_8);
+        byte[] bytes = raw.getBytes(StandardCharsets.UTF_8);
+        StringBuilder sb = new StringBuilder(bytes.length + 16);
+        final char[] hex = "0123456789ABCDEF".toCharArray();
+        for (byte b : bytes) {
+            int v = b & 0xFF;
+            boolean unreserved = (v >= 'A' && v <= 'Z')
+                    || (v >= 'a' && v <= 'z')
+                    || (v >= '0' && v <= '9')
+                    || v == '-'
+                    || v == '.'
+                    || v == '_'
+                    || v == '~';
+            if (unreserved) {
+                sb.append((char) v);
+            } else {
+                sb.append('%').append(hex[(v >>> 4) & 0x0F]).append(hex[v & 0x0F]);
+            }
+        }
+        return sb.toString();
     }
 }

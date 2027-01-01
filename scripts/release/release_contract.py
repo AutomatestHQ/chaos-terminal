@@ -320,26 +320,39 @@ def find_android_build_tool(name: str) -> Path:
     raise FileNotFoundError(f"Android build-tool {name!r} not found on PATH or ANDROID_HOME/build-tools")
 
 
+def _canonical_secrets_dir() -> Path:
+    """Resolve canonical .chaosterm-secrets dir WITHOUT .resolve() so NOFOLLOW_LINKS catches symlinks."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "chaos-terminal" / ".chaosterm-secrets"
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            return Path(appdata).expanduser() / "chaos-terminal" / ".chaosterm-secrets"
+    return Path.home() / ".config" / "chaos-terminal" / ".chaosterm-secrets"
+
+
 def _resolve_signing_file(
     explicit_path: Path | None,
     env_var: str,
-    filename: str,
+    filenames: tuple[str, ...],
 ) -> Path:
     if explicit_path is not None:
         return explicit_path.expanduser()
     env_val = os.environ.get(env_var, "").strip()
     if env_val:
         return Path(env_val).expanduser()
-    canonical = (
-        install_autostart.resolve_config_base_dir()
-        / "chaos-terminal"
-        / ".chaosterm-secrets"
-        / filename
-    )
-    legacy = Path.home() / ".chaosterm-secrets" / filename
-    if os.path.lexists(canonical) or not os.path.lexists(legacy):
-        return canonical
-    return legacy
+    canonical_dir = _canonical_secrets_dir()
+    legacy_dir = Path.home() / ".chaosterm-secrets"
+    for name in filenames:
+        cand = canonical_dir / name
+        if os.path.lexists(cand):
+            return cand
+    for name in filenames:
+        cand = legacy_dir / name
+        if os.path.lexists(cand):
+            return cand
+    return canonical_dir / filenames[0]
 
 
 def _signing_paths(
@@ -348,10 +361,12 @@ def _signing_paths(
     keystore_pass_file: Path | None = None,
 ) -> tuple[Path, Path]:
     ks = _resolve_signing_file(
-        keystore_path, "CHAOSTERM_ANDROID_KEYSTORE", "android-release-signing.p12"
+        keystore_path, "CHAOSTERM_ANDROID_KEYSTORE", ("android-release-signing.p12",)
     )
     pw = _resolve_signing_file(
-        keystore_pass_file, "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE", "android-release-signing.pass"
+        keystore_pass_file,
+        "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE",
+        ("android-release-signing.json", "android-release-signing.pass"),
     )
     return ks, pw
 

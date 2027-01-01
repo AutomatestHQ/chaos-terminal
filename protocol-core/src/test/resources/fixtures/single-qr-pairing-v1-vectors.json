@@ -56,6 +56,17 @@
       "host": "",
       "port": 0,
       "relay": "wss://relay.example.invalid:8443/chaosterm/ws"
+    },
+    {
+      "id": "canonical-ipv6-relay-wss",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&relay=wss%3A%2F%2F%5B%3A%3A1%5D%3A8443%2Fws",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "",
+      "clientSpki": "",
+      "slots": "chaosterm",
+      "host": "",
+      "port": 0,
+      "relay": "wss://[::1]:8443/ws"
     }
   ],
   "invalid": [
@@ -182,6 +193,26 @@
     {
       "id": "bad-slots",
       "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&slots=admin"
+    },
+    {
+      "id": "plus-prefixed-host",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=+192.0.2.10"
+    },
+    {
+      "id": "whitespace-padded-tls",
+      "uri": "chaosterm://pair/v1?tls=%20TLSv1.3%20&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "whitespace-padded-port",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&port=%209443%20"
+    },
+    {
+      "id": "wildcard-ipv4-mapped-ipv6",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=%5B0%3A0%3A0%3A0%3A0%3Affff%3A0.0.0.0%5D"
+    },
+    {
+      "id": "wildcard-ipv6-relay",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&relay=wss%3A%2F%2F%5B%3A%3A%5D%3A8443%2Fws"
     }
   ]
 }

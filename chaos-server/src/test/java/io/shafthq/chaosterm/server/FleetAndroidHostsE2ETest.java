@@ -1341,11 +1341,11 @@ public final class FleetAndroidHostsE2ETest {
         for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
             if (PtySessionManager.isTestTmuxSocket(sock)) {
                 try {
-                    new ProcessBuilder(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server")
-                            .redirectErrorStream(true)
-                            .start()
-                            .waitFor(2, TimeUnit.SECONDS);
-                } catch (Exception ignored) {
+                    BoundedProcessRunner.run(
+                            List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server"),
+                            2_000L,
+                            4_096);
+                } catch (RuntimeException ignored) {
                 }
             }
         }

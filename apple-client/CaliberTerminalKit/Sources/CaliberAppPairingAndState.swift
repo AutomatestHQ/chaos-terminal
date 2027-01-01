@@ -107,6 +107,9 @@ public enum CaliberPairingUriParser {
         var seenLowerKeys = Set<String>()
         var params: [String: String] = [:]
         for item in components.queryItems ?? [] {
+            if item.name.isEmpty && item.value == nil {
+                continue
+            }
             guard !hasControlChars(item.name) else {
                 throw ParseError.containsControlCharacters
             }
@@ -126,7 +129,7 @@ public enum CaliberPairingUriParser {
                 guard !hasControlChars(val) else {
                     throw ParseError.containsControlCharacters
                 }
-                params[item.name] = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                params[item.name] = val
             } else {
                 params[item.name] = ""
             }
@@ -136,46 +139,68 @@ public enum CaliberPairingUriParser {
             throw ParseError.invalidTlsProtocol
         }
 
-        guard let spkiRaw = params["serverSpki"]?.lowercased(), isHex64(spkiRaw) else {
+        guard let spkiRaw = params["serverSpki"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              isHex64(spkiRaw)
+        else {
             throw ParseError.invalidSpkiPin
         }
 
         let nextSpki: String?
-        if let nextRaw = params["nextServerSpki"]?.lowercased(), !nextRaw.isEmpty {
-            guard isHex64(nextRaw) else {
-                throw ParseError.invalidNextSpkiPin
+        if let nextVal = params["nextServerSpki"] {
+            let nextRaw = nextVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !nextRaw.isEmpty {
+                guard isHex64(nextRaw) else {
+                    throw ParseError.invalidNextSpkiPin
+                }
+                nextSpki = nextRaw
+            } else {
+                nextSpki = nil
             }
-            nextSpki = nextRaw
         } else {
             nextSpki = nil
         }
 
         let clientSpki: String?
-        if let clientRaw = params["clientSpki"]?.lowercased(), !clientRaw.isEmpty {
-            guard isHex64(clientRaw) else {
-                throw ParseError.invalidClientSpkiPin
+        if let clientVal = params["clientSpki"] {
+            let clientRaw = clientVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !clientRaw.isEmpty {
+                guard isHex64(clientRaw) else {
+                    throw ParseError.invalidClientSpkiPin
+                }
+                clientSpki = clientRaw
+            } else {
+                clientSpki = nil
             }
-            clientSpki = clientRaw
         } else {
             clientSpki = nil
         }
 
         let slots: String
-        if let slotsRaw = params["slots"]?.lowercased(), !slotsRaw.isEmpty {
-            guard slotsRaw == "chaosterm" || slotsRaw == "chaosterm,chaoscontrol" else {
-                throw ParseError.invalidSlots
+        if let slotsVal = params["slots"] {
+            let slotsRaw = slotsVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !slotsRaw.isEmpty {
+                guard slotsRaw == "chaosterm" || slotsRaw == "chaosterm,chaoscontrol" else {
+                    throw ParseError.invalidSlots
+                }
+                slots = slotsRaw
+            } else {
+                slots = "chaosterm"
             }
-            slots = slotsRaw
         } else {
             slots = "chaosterm"
         }
 
         let lanHost: String
-        if let hostRaw = params["host"], !hostRaw.isEmpty {
-            guard isValidLanHost(hostRaw), !isWildcardHost(hostRaw) else {
-                throw ParseError.missingOrInvalidHost
+        if let hostVal = params["host"] {
+            let hostRaw = hostVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !hostRaw.isEmpty {
+                guard isValidLanHost(hostRaw), !isWildcardHost(hostRaw) else {
+                    throw ParseError.missingOrInvalidHost
+                }
+                lanHost = hostRaw
+            } else {
+                lanHost = ""
             }
-            lanHost = hostRaw
         } else {
             lanHost = ""
         }
@@ -197,33 +222,43 @@ public enum CaliberPairingUriParser {
 
         let relayEndpoint: String?
         var relayHostForFallback: String?
-        if let relayRaw = params["relay"], !relayRaw.isEmpty {
-            guard !hasControlChars(relayRaw),
-                  !relayRaw.contains(where: { $0.isWhitespace }),
-                  let relayUrl = URLComponents(string: relayRaw),
-                  relayUrl.scheme?.lowercased() == "wss",
-                  relayUrl.user == nil,
-                  relayUrl.password == nil,
-                  relayUrl.fragment == nil,
-                  let relayHost = relayUrl.host,
-                  isValidLanHost(relayHost),
-                  !isWildcardHost(relayHost),
-                  (relayUrl.port == nil || (relayUrl.port! >= 1 && relayUrl.port! <= 65_535))
-            else {
-                throw ParseError.invalidRelayUrl
+        if let relayVal = params["relay"] {
+            let relayRaw = relayVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !relayRaw.isEmpty {
+                guard !hasControlChars(relayRaw),
+                      !relayRaw.contains(where: { $0.isWhitespace }),
+                      let relayUrl = URLComponents(string: relayRaw),
+                      relayUrl.scheme?.lowercased() == "wss",
+                      relayUrl.user == nil,
+                      relayUrl.password == nil,
+                      relayUrl.fragment == nil,
+                      let relayHost = relayUrl.host,
+                      isValidRelayHost(relayHost),
+                      !isWildcardHost(relayHost),
+                      (relayUrl.port == nil || (relayUrl.port! >= 1 && relayUrl.port! <= 65_535))
+                else {
+                    throw ParseError.invalidRelayUrl
+                }
+                relayEndpoint = relayRaw
+                relayHostForFallback = relayHost
+            } else {
+                relayEndpoint = nil
             }
-            relayEndpoint = relayRaw
-            relayHostForFallback = relayHost
         } else {
             relayEndpoint = nil
         }
 
         let pref: CaliberEndpointPreference
-        if let prefRaw = params["pref"]?.lowercased(), !prefRaw.isEmpty {
-            guard let parsedPref = CaliberEndpointPreference(rawValue: prefRaw) else {
-                throw ParseError.invalidPreference
+        if let prefVal = params["pref"] {
+            let prefRaw = prefVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !prefRaw.isEmpty {
+                guard let parsedPref = CaliberEndpointPreference(rawValue: prefRaw) else {
+                    throw ParseError.invalidPreference
+                }
+                pref = parsedPref
+            } else {
+                pref = .auto
             }
-            pref = parsedPref
         } else {
             pref = .auto
         }
@@ -231,7 +266,7 @@ public enum CaliberPairingUriParser {
         let fallbackLabel = !lanHost.isEmpty
             ? lanHost
             : (relayHostForFallback ?? "spki-\(String(spkiRaw.prefix(8)))")
-        let displayNameRaw = params["name"] ?? fallbackLabel
+        let displayNameRaw = (params["name"] ?? fallbackLabel).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hasControlChars(displayNameRaw) else {
             throw ParseError.containsControlCharacters
         }
@@ -240,7 +275,7 @@ public enum CaliberPairingUriParser {
         let fallbackHostId = !lanHost.isEmpty
             ? "\(lanHost):\(lanPort)"
             : "spki-\(String(spkiRaw.prefix(16)))"
-        let hostIdRaw = params["host_id"] ?? fallbackHostId
+        let hostIdRaw = (params["host_id"] ?? fallbackHostId).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hasControlChars(hostIdRaw) else {
             throw ParseError.containsControlCharacters
         }
@@ -258,6 +293,26 @@ public enum CaliberPairingUriParser {
             slots: slots,
             endpointPreference: pref
         )
+    }
+
+    private static func isValidRelayHost(_ host: String) -> Bool {
+        if isValidLanHost(host) {
+            return true
+        }
+        // URLComponents.host strips brackets from IPv6 literals (e.g. "wss://[::1]:8443/ws" -> "::1").
+        guard host.contains(":"), host.count <= 253, !hasControlChars(host) else {
+            return false
+        }
+        for scalar in host.unicodeScalars {
+            let v = scalar.value
+            let isHex = (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x46)
+                || (v >= 0x61 && v <= 0x66)
+            if !(isHex || v == 0x3A || v == 0x2E) {
+                return false
+            }
+        }
+        return true
     }
 
     private static func isWildcardHost(_ host: String) -> Bool {
@@ -278,6 +333,13 @@ public enum CaliberPairingUriParser {
             let trimmedZeros = norm.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "0", with: "")
             if trimmedZeros.isEmpty {
                 return true
+            }
+            if norm.hasSuffix(":0.0.0.0") {
+                let prefix = String(norm.dropLast(":0.0.0.0".count))
+                let rem = prefix.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "0", with: "")
+                if rem.isEmpty || rem == "ffff" {
+                    return true
+                }
             }
         }
         return false

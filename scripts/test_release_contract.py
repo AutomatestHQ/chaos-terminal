@@ -549,14 +549,14 @@ class ReleaseContractTest(unittest.TestCase):
                 "CHAOSTERM_ANDROID_KEYSTORE": "",
                 "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE": "",
                 "XDG_CONFIG_HOME": "",
+                "APPDATA": "",
             }
             with mock.patch.dict(os.environ, clean_env, clear=False), \
-                 mock.patch.object(rc.Path, "home", return_value=fake_home), \
-                 mock.patch.object(rc.install_autostart.Path, "home", return_value=fake_home):
+                 mock.patch.object(rc.Path, "home", return_value=fake_home):
                 # Neither exists -> defaults to canonical ~/.config/chaos-terminal/.chaosterm-secrets
                 ks, pw = rc._signing_paths()
                 self.assertEqual(ks, canonical_dir / "android-release-signing.p12")
-                self.assertEqual(pw, canonical_dir / "android-release-signing.pass")
+                self.assertEqual(pw, canonical_dir / "android-release-signing.json")
 
                 # Legacy exists while canonical absent -> falls back cleanly to legacy
                 legacy_dir.mkdir(parents=True, mode=0o700)
@@ -566,14 +566,22 @@ class ReleaseContractTest(unittest.TestCase):
                 self.assertEqual(ks_leg, legacy_dir / "android-release-signing.p12")
                 self.assertEqual(pw_leg, legacy_dir / "android-release-signing.pass")
 
-                # Canonical exists -> takes precedence over legacy
+                # Canonical exists (.json matches provision_and_lock.py & build-apk.sh) -> takes precedence over legacy
                 canonical_dir.mkdir(parents=True, mode=0o700)
                 (canonical_dir / "android-release-signing.p12").write_bytes(b"canon-ks")
-                (canonical_dir / "android-release-signing.pass").write_text("canon-pw\n", encoding="utf-8")
+                (canonical_dir / "android-release-signing.json").write_text('{"alias":"ct"}\n', encoding="utf-8")
                 ks_can, pw_can = rc._signing_paths()
                 self.assertEqual(ks_can, canonical_dir / "android-release-signing.p12")
-                self.assertEqual(pw_can, canonical_dir / "android-release-signing.pass")
+                self.assertEqual(pw_can, canonical_dir / "android-release-signing.json")
                 self.assertEqual(rc._check_signing_files_readable(), [])
+
+                # Symlinked XDG_CONFIG_HOME must NOT be dereferenced past NOFOLLOW_LINKS
+                if os.name == "posix":
+                    sym_xdg = Path(td) / "sym_xdg"
+                    sym_xdg.symlink_to(fake_home / ".config")
+                    with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(sym_xdg)}, clear=False):
+                        missing_sym = rc._check_signing_files_readable()
+                        self.assertEqual(len(missing_sym), 2)
 
                 # Explicit CLI flag overrides both env and canonical
                 explicit_ks = Path(td) / "explicit.p12"
