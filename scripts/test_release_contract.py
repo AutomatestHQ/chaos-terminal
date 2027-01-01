@@ -512,7 +512,9 @@ class ReleaseContractTest(unittest.TestCase):
                 with zipfile.ZipFile(bad_apk, "w") as zf:
                     zf.writestr("AndroidManifest.xml", b"manifest")
                     zf.writestr("classes.dex", b"dex\n035\x00")
-                    zf.writestr(bad_entry, b"secret")
+                    zi = zipfile.ZipInfo("placeholder")
+                    zi.filename = bad_entry
+                    zf.writestr(zi, b"secret")
                 with self.assertRaises(RuntimeError, msg=bad_entry):
                     rc.verify_android_apk_contract(
                         bad_apk,
