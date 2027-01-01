@@ -101,6 +101,8 @@ jobs:
             scripts/test_verify_ios_demo_video.py \
             scripts/install_and_sign.py \
             scripts/test_install_and_sign.py \
+            scripts/release/release_contract.py \
+            scripts/test_release_contract.py \
             scripts/test_daemon_upgrade_spki_guard.py
           bash -n android-app/build-apk.sh scripts/desktop-terminal-hook.sh scripts/install-chaos-autostart.sh scripts/install_companion_and_mobile.sh scripts/mvn_retry.sh
           python scripts/test_retro_ledger.py
@@ -129,6 +131,7 @@ jobs:
           python scripts/ci/check_xtool_ios_bundle.py
           python scripts/test_verify_ios_demo_video.py
           python scripts/test_install_and_sign.py
+          python scripts/test_release_contract.py
           python scripts/ci_governance_gate.py --all
           python scripts/ci_neutrality_gate.py
 

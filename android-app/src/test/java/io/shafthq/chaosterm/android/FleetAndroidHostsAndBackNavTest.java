@@ -922,5 +922,47 @@ public final class FleetAndroidHostsAndBackNavTest {
         Assertions.assertThat(
                         VerticalTabDrawerView.resolveFleetStatusDotColor(null, ThemePalette.DARK))
                 .isEqualTo(ThemePalette.DARK.statusRunningDot());
+
+        // assert-justified: replaced unused typography constants with live Dark/Light/null pill and focus border checks
+        Assertions.assertThat(VerticalTabDrawerView.HOST_ROW_STATUS_DOT_DP).isEqualTo(6);
+        Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(ThemePalette.DARK))
+                .isEqualTo(0xFF162033);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveHostRowFocusBorderColor(ThemePalette.DARK))
+                .isEqualTo(0xFF64748B);
+        Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(ThemePalette.LIGHT))
+                .isEqualTo(0xFFF8FAFC);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveHostRowFocusBorderColor(ThemePalette.LIGHT))
+                .isEqualTo(0xFFCBD5E1);
+        Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(null))
+                .isEqualTo(0xFF162033);
+
+        // High-RTT file attachment chip lifecycle on remote Android session (UPLOADING % -> READY)
+        PendingAttachmentTrayState tray = new PendingAttachmentTrayState();
+        PendingAttachmentTrayState.PendingAttachment uploading =
+                tray.addUploading(
+                        "tx-fleet-1",
+                        "android-sess-1",
+                        "trace.log",
+                        "text/plain",
+                        2048L,
+                        "content://media/trace.log",
+                        false);
+        Assertions.assertThat(uploading.status())
+                .isEqualTo(PendingAttachmentTrayState.Status.UPLOADING);
+        Assertions.assertThat(tray.advanceProgressMonotonic("tx-fleet-1", 50)).isTrue();
+        Assertions.assertThat(tray.findByTransferId("tx-fleet-1").progressPct()).isEqualTo(50);
+        Assertions.assertThat(
+                        tray.markCommitted(
+                                "tx-fleet-1",
+                                "/tmp/stage/trace.log",
+                                "'/tmp/stage/trace.log'",
+                                false,
+                                false))
+                .isTrue();
+        Assertions.assertThat(tray.findByTransferId("tx-fleet-1").status())
+                .isEqualTo(PendingAttachmentTrayState.Status.READY);
+        Assertions.assertThat(tray.readyCountForSession("android-sess-1")).isEqualTo(1);
     }
 }

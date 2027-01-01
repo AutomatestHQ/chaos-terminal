@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableString;
@@ -53,6 +54,7 @@ import java.util.regex.Pattern;
 public final class VerticalTabDrawerView extends FrameLayout {
 
     public static final int RAIL_WIDTH_DP = 296;
+    static final int HOST_ROW_STATUS_DOT_DP = 6;
     public static final float ACTIVE_CONTENT_ALPHA = 1.0f;
     public static final float INACTIVE_TITLE_ALPHA = 0.60f;
     public static final float INACTIVE_META_ALPHA = 0.80f;
@@ -1666,6 +1668,16 @@ public final class VerticalTabDrawerView extends FrameLayout {
         return activeProfile.online() ? pal.emerald : pal.textMuted;
     }
 
+    static int resolveHostRowPillFillColor(ThemePalette palette) {
+        ThemePalette pal = (palette != null) ? palette : ThemePalette.DARK;
+        return pal.bgElevated;
+    }
+
+    static int resolveHostRowFocusBorderColor(ThemePalette palette) {
+        ThemePalette pal = (palette != null) ? palette : ThemePalette.DARK;
+        return pal.border;
+    }
+
     static String formatCollapsedHostSubtitle(ServerProfileStore.HostProfile activeProfile) {
         if (activeProfile == null) {
             return "LOCAL · This device";
@@ -1907,6 +1919,43 @@ public final class VerticalTabDrawerView extends FrameLayout {
 
             for (final ServerProfileStore.HostProfile profile : entry.getValue()) {
                 boolean active = activeProfile.profileId().equals(profile.profileId());
+                LinearLayout hostRowContainer = new LinearLayout(getContext());
+                hostRowContainer.setOrientation(LinearLayout.HORIZONTAL);
+                hostRowContainer.setGravity(Gravity.CENTER_VERTICAL);
+                hostRowContainer.setMinimumHeight(dp(48));
+                hostRowContainer.setPadding(dp(10), dp(6), dp(10), dp(6));
+                hostRowContainer.setFocusable(true);
+                hostRowContainer.setClickable(true);
+
+                GradientDrawable focusedBg = new GradientDrawable();
+                focusedBg.setColor(resolveHostRowPillFillColor(theme));
+                focusedBg.setCornerRadius(dp(8));
+                focusedBg.setStroke(dp(2), resolveHostRowFocusBorderColor(theme));
+
+                GradientDrawable normalBg = new GradientDrawable();
+                normalBg.setColor(resolveHostRowPillFillColor(theme));
+                normalBg.setCornerRadius(dp(8));
+                if (active) {
+                    normalBg.setStroke(dp(1), resolveHostRowFocusBorderColor(theme));
+                }
+
+                StateListDrawable rowBg = new StateListDrawable();
+                rowBg.addState(new int[] {android.R.attr.state_focused}, focusedBg);
+                rowBg.addState(new int[] {android.R.attr.state_pressed}, focusedBg);
+                rowBg.addState(new int[] {}, normalBg);
+                hostRowContainer.setBackground(rowBg);
+
+                View dotView = new View(getContext());
+                GradientDrawable dotBg = new GradientDrawable();
+                dotBg.setShape(GradientDrawable.OVAL);
+                dotBg.setColor(resolveFleetStatusDotColor(profile, theme));
+                dotView.setBackground(dotBg);
+                LinearLayout.LayoutParams dotLp =
+                        new LinearLayout.LayoutParams(
+                                dp(HOST_ROW_STATUS_DOT_DP), dp(HOST_ROW_STATUS_DOT_DP));
+                dotLp.setMarginEnd(dp(8));
+                hostRowContainer.addView(dotView, dotLp);
+
                 TextView hostRow = new TextView(getContext());
                 hostRow.setText(formatExpandedHostRowLabel(profile, active, renderNowEpochMs));
                 CaliberTerminalComponents.applyTabularZero(hostRow);
@@ -1915,20 +1964,13 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 hostRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                 hostRow.setSingleLine(true);
                 hostRow.setEllipsize(TextUtils.TruncateAt.END);
-                hostRow.setGravity(Gravity.CENTER_VERTICAL);
-                hostRow.setMinHeight(dp(48));
-                hostRow.setMinimumHeight(dp(48));
-                hostRow.setPadding(dp(10), dp(6), dp(10), dp(6));
-                if (active) {
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setColor(theme.bgElevated);
-                    bg.setCornerRadius(dp(8));
-                    bg.setStroke(dp(1), theme.border);
-                    hostRow.setBackground(bg);
-                }
-                hostRow.setContentDescription(
+                hostRowContainer.addView(
+                        hostRow,
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                hostRowContainer.setContentDescription(
                         formatHostDetail(profile) + (active ? ", active host" : ""));
-                hostRow.setOnClickListener(
+                hostRowContainer.setOnClickListener(
                         v -> {
                             hostsExpanded = false;
                             renderHostProfiles(lastGroupedHosts, lastActiveProfileId);
@@ -1939,9 +1981,10 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         });
                 LinearLayout.LayoutParams lp =
                         new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-                lp.bottomMargin = dp(2);
-                hostsExpandedList.addView(hostRow, lp);
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.bottomMargin = dp(4);
+                hostsExpandedList.addView(hostRowContainer, lp);
             }
         }
     }

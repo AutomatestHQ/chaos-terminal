@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedMtlsFactory;
@@ -20,6 +21,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
@@ -890,6 +892,146 @@ public final class FleetAndroidHostsE2ETest {
                 WsEnvelope disabledErr = awaitFrameWithRequestId(in1, WsEnvelope.TYPE_ERROR, "wake-disabled");
                 Assertions.assertThat(disabledErr.code()).isEqualTo("FORBIDDEN");
                 Assertions.assertThat(ptyMgr.activeSessionsCount()).isZero();
+            }
+        }
+    }
+
+    @Test
+    public void verifyCtfmPeerBroadcastAndroidPtyEchoAndChunkedFileAttachmentE2eJourney() throws Exception {
+        // assert-justified: end-to-end #324 journey (CTFM peer -> mTLS 1.3 SPKI PTY -> echo -> FILE_PASTE READY/PROGRESS/COMMITTED)
+        TestHarness h = createHarness(false);
+        String rawUsbSerial = "LOCAL-USB-E2E-7721";
+        String expectedAdbPeerId = FleetHostPeerContract.deriveZeroPiiAdbPeerId(rawUsbSerial);
+
+        AndroidFleetHostBridge bridge = new AndroidFleetHostBridge(
+                () -> List.of(new AndroidFleetHostBridge.TetheredAndroidDevice(
+                        rawUsbSerial, "Mobile Peer Lab", true, true)),
+                req -> new FakeRemoteSessionHandle(req, "android-echo:"),
+                null);
+
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-attach-e2e");
+             MtlsWebSocketServer server = new MtlsWebSocketServer(
+                     h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
+                     h.arpGate, h.oidcVerifier, ptyMgr)) {
+            server.setAndroidFleetHostBridge(bridge);
+            server.start();
+
+            try (SSLSocket sock = PinnedMtlsFactory.connectPinnedTls13Socket(
+                    h.cliSsl, "127.0.0.1", server.boundPort(), 5000, 5000)) {
+                InputStream in = sock.getInputStream();
+                OutputStream out = sock.getOutputStream();
+                performUpgradeAndAuth(h, in, out);
+
+                Assertions.assertThat(readEnvelope(in).type()).isEqualTo(WsEnvelope.TYPE_AUTH_OK);
+                Assertions.assertThat(readEnvelope(in).type()).isEqualTo(WsEnvelope.TYPE_SESSION_LIST);
+
+                // 1. Live CTFM peer broadcast pushes ANDROID peer snapshot
+                String ctfmPeerId = "dev-mobile9-" + h.clientSpkiHex.substring(0, 12);
+                FleetMeshPeerHandoffFrame handoff = new FleetMeshPeerHandoffFrame(
+                        ctfmPeerId,
+                        "mobile-e2e-peer",
+                        h.clientSpkiHex,
+                        FleetMeshPeerHandoffFrame.LinkTransport.LAN_MTLS_DIRECT,
+                        60,
+                        1L);
+                server.ingestFleetMeshPeerHandoff(handoff.encode(), h.clientSpkiHex);
+
+                WsEnvelope pushedSnap = readEnvelope(in);
+                Assertions.assertThat(pushedSnap.type()).isEqualTo(WsEnvelope.TYPE_FLEET_HOSTS_SNAPSHOT);
+                List<FleetHostPeerContract.PeerHost> peers =
+                        FleetHostPeerContract.decodeSnapshot(pushedSnap.data());
+                Assertions.assertThat(peers)
+                        .extracting(FleetHostPeerContract.PeerHost::peerId)
+                        .contains(ctfmPeerId, expectedAdbPeerId);
+
+                // 2. Select Android peer and open mTLS 1.3 SPKI-verified remote PTY session
+                String targetJson = FleetHostPeerContract.encodeTargetHostJson(
+                        new FleetHostPeerContract.TargetHostSpec(
+                                expectedAdbPeerId, FleetHostPeerContract.HostKind.ANDROID_ADB));
+                writeEnvelope(out, WsEnvelope.builder(WsEnvelope.TYPE_SESSION_START)
+                        .requestId("e2e-start-android")
+                        .backend(FleetHostPeerContract.BACKEND_ANDROID_ADB)
+                        .cols(100)
+                        .rows(40)
+                        .data(targetJson)
+                        .build());
+                WsEnvelope startedList = awaitFrameWithRequestId(in, WsEnvelope.TYPE_SESSION_LIST, "e2e-start-android");
+                String sid = startedList.createdSessionId();
+                Assertions.assertThat(sid).isNotBlank();
+
+                // 3. Interactive echo round-trip on the remote Android PTY session
+                writeEnvelope(out, WsEnvelope.sessionInput(
+                        "e2e-echo", sid, "echo FLEET_ANDROID_OK\n".getBytes(StandardCharsets.UTF_8)));
+                WsEnvelope echoOut = awaitFrameType(in, WsEnvelope.TYPE_SESSION_OUTPUT);
+                Assertions.assertThat(echoOut.sessionId()).isEqualTo(sid);
+                Assertions.assertThat(new String(echoOut.decodeDataBytes(), StandardCharsets.UTF_8))
+                        .contains("android-echo:echo FLEET_ANDROID_OK");
+
+                // 4. High-RTT multi-chunk FILE_PASTE upload lifecycle (READY -> PROGRESS -> COMMITTED)
+                byte[] part1 = "fleet-android-chunk-1-".getBytes(StandardCharsets.UTF_8);
+                byte[] part2 = "fleet-android-chunk-2".getBytes(StandardCharsets.UTF_8);
+                byte[] fullBody = new byte[part1.length + part2.length];
+                System.arraycopy(part1, 0, fullBody, 0, part1.length);
+                System.arraycopy(part2, 0, fullBody, part1.length, part2.length);
+                MessageDigest md = MessageDigest.getInstance("SHA-256");
+                byte[] digest = md.digest(fullBody);
+                StringBuilder shaHex = new StringBuilder(64);
+                for (byte b : digest) {
+                    shaHex.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
+                }
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-begin", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                "tx-fleet-1", "batch-fleet-1", 0, 1, "trace.log",
+                                "text/plain", fullBody.length, FilePasteWireProtocol.TARGET_STAGE, false),
+                        null));
+                WsEnvelope readyAck = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-begin");
+                Assertions.assertThat(readyAck.data()).contains(FilePasteWireProtocol.PHASE_READY);
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-c0", sid,
+                        FilePasteWireProtocol.encodeChunk("tx-fleet-1", 0, part1.length),
+                        Base64.getEncoder().encodeToString(part1)));
+                WsEnvelope prog0 = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-c0");
+                Assertions.assertThat(prog0.data()).contains(FilePasteWireProtocol.PHASE_PROGRESS);
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-c1", sid,
+                        FilePasteWireProtocol.encodeChunk("tx-fleet-1", 1, part2.length),
+                        Base64.getEncoder().encodeToString(part2)));
+                WsEnvelope prog1 = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-c1");
+                Assertions.assertThat(prog1.data()).contains(FilePasteWireProtocol.PHASE_PROGRESS);
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-end", sid,
+                        FilePasteWireProtocol.encodeEnd("tx-fleet-1", 2, fullBody.length, shaHex.toString()),
+                        null));
+                WsEnvelope commitAck = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-end");
+                Assertions.assertThat(commitAck.data()).contains(FilePasteWireProtocol.PHASE_COMMITTED);
+
+                // 5. Fail closed when injectToPty=true or TARGET_CWD is requested on a remote Android session
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-bad-inject", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                "tx-fleet-inject", "batch-fleet-2", 0, 1, "bad.log",
+                                "text/plain", 16, FilePasteWireProtocol.TARGET_STAGE, true),
+                        null));
+                WsEnvelope badInject = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-bad-inject");
+                Assertions.assertThat(badInject.data()).contains("UNSUPPORTED_REMOTE_PASTE");
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-bad-cwd", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                "tx-fleet-cwd", "batch-fleet-3", 0, 1, "bad2.log",
+                                "text/plain", 16, FilePasteWireProtocol.TARGET_CWD, false),
+                        null));
+                WsEnvelope badCwd = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-bad-cwd");
+                Assertions.assertThat(badCwd.data()).contains("UNSUPPORTED_REMOTE_PASTE");
+
+                // Cleanup remote Android session cleanly
+                writeEnvelope(out, WsEnvelope.sessionStop("e2e-stop", sid, false));
+                awaitFrameWithRequestId(in, WsEnvelope.TYPE_SESSION_LIST, "e2e-stop");
             }
         }
     }

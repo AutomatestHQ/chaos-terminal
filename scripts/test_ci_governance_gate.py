@@ -2418,7 +2418,7 @@ class Swimlane4BProvisioningAndAutostartTests(unittest.TestCase):
         self.assertNotIn("cancel-in-progress: true", sec_yml)
         # D3-B: README-badged ci.yml must contain zero starved macos-* runner dependencies.
         self.assertNotIn("macos-", ci_yml)
-        self.assertIn("macos-latest", ci_apple_yml)
+        self.assertIn("macos-15", ci_apple_yml)
         self.assertIn("swift test --package-path apple-client/CaliberTerminalKit", ci_apple_yml)
         self.assertIn("xtool.app.zip", ci_apple_yml)
         self.assertIn(
