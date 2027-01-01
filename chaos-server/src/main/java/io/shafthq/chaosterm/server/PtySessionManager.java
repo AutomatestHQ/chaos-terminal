@@ -14,12 +14,16 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -33,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -221,7 +226,13 @@ public final class PtySessionManager implements AutoCloseable {
     private final Path stateDirOverride;
     private final String configuredDesktopTerminal;
     private final ServerRetrospectiveStore retroStore;
+    private final Path ownedEphemeralHomeDir;
+    private final Thread shutdownCleanupHook;
+    private final AtomicBoolean testCleanupDone = new AtomicBoolean(false);
     private final HostSudoSupport hostSudoSupport;
+
+    static final String TEST_TMUX_SOCKET_PREFIX = "chaosterm-test-";
+    static final String EPHEMERAL_HOME_PREFIX = "chaosterm-ephemeral-home-";
     private final Object mirrorServerLock = new Object();
     private final DesktopConsoleMirrorServer.MirrorSessionHost mirrorSessionHost;
     private volatile DesktopConsoleMirrorServer desktopMirrorServer;
@@ -480,17 +491,32 @@ public final class PtySessionManager implements AutoCloseable {
         this.stateDirOverride = stateDirOverride;
         this.configuredDesktopTerminal = configuredDesktopTerminal == null ? "" : configuredDesktopTerminal.trim();
         this.retroStore = retroStore != null ? retroStore : ServerRetrospectiveStore.inMemory();
-        if (explicitHostSudoSupport != null) {
-            this.hostSudoSupport = explicitHostSudoSupport;
-        } else if (stateDirOverride != null) {
-            this.hostSudoSupport = new HostSudoSupport(
-                    stateDirOverride.toAbsolutePath().normalize().resolve("chaos-home"));
-        } else {
-            this.hostSudoSupport = new HostSudoSupport(createPrivateEphemeralHomeDir());
-        }
         this.procInspector = Objects.requireNonNull(procInspector, "procInspector must not be null");
         this.hookSignalReader = Objects.requireNonNull(hookSignalReader, "hookSignalReader must not be null");
         this.watchStateWriter = new WatchStateWriter(this.hookSignalReader.signalsDirectory());
+        if (explicitHostSudoSupport != null) {
+            this.ownedEphemeralHomeDir = null;
+            this.hostSudoSupport = explicitHostSudoSupport;
+        } else if (stateDirOverride != null) {
+            this.ownedEphemeralHomeDir = null;
+            this.hostSudoSupport = new HostSudoSupport(
+                    stateDirOverride.toAbsolutePath().normalize().resolve("chaos-home"));
+        } else {
+            this.ownedEphemeralHomeDir = createPrivateEphemeralHomeDir();
+            this.hostSudoSupport = new HostSudoSupport(this.ownedEphemeralHomeDir);
+        }
+        if (this.ownedEphemeralHomeDir != null
+                || (!this.windowsFallbackMode && isTestTmuxSocket(this.tmuxSocketName))) {
+            Thread hook = new Thread(this::reapTestResourcesQuietly, "chaosterm-test-cleanup");
+            try {
+                Runtime.getRuntime().addShutdownHook(hook);
+            } catch (IllegalStateException | SecurityException ignored) {
+                hook = null;
+            }
+            this.shutdownCleanupHook = hook;
+        } else {
+            this.shutdownCleanupHook = null;
+        }
         this.mirrorSessionHost = createMirrorSessionHost();
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "chaosterm-tmux-poller");
@@ -546,6 +572,14 @@ public final class PtySessionManager implements AutoCloseable {
 
     String configuredTmuxSocketName() {
         return tmuxSocketName;
+    }
+
+    Path ownedEphemeralHomeDir() {
+        return ownedEphemeralHomeDir;
+    }
+
+    static boolean isTestTmuxSocket(String socketName) {
+        return socketName != null && socketName.startsWith(TEST_TMUX_SOCKET_PREFIX);
     }
 
     public static boolean probeTmuxAvailable() {
@@ -2308,29 +2342,117 @@ public final class PtySessionManager implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        scheduler.shutdownNow();
-        DesktopConsoleMirrorServer mirror;
-        synchronized (mirrorServerLock) {
-            mirror = this.desktopMirrorServer;
-            this.desktopMirrorServer = null;
-        }
-        if (mirror != null) {
-            mirror.close();
-        }
-        List<String> ids = new ArrayList<>(sessionsById.keySet());
-        for (String id : ids) {
-            ManagedSession s = sessionsById.remove(id);
-            if (s != null) {
-                s.terminate(true);
+        try {
+            scheduler.shutdownNow();
+            DesktopConsoleMirrorServer mirror;
+            synchronized (mirrorServerLock) {
+                mirror = this.desktopMirrorServer;
+                this.desktopMirrorServer = null;
+            }
+            if (mirror != null) {
+                mirror.close();
+            }
+            List<String> ids = new ArrayList<>(sessionsById.keySet());
+            for (String id : ids) {
+                ManagedSession s = sessionsById.remove(id);
+                if (s != null) {
+                    s.terminate(true);
+                }
+            }
+            attachedTmuxSessionIds.clear();
+            synchronized (exitedSnapshotLock) {
+                recentlyExitedScrollbacks.clear();
+                recentlyExitedOrder.clear();
+            }
+            synchronized (recentAlertsLock) {
+                recentAlerts.clear();
+            }
+        } finally {
+            reapTestResourcesQuietly();
+            if (shutdownCleanupHook != null) {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdownCleanupHook);
+                } catch (IllegalStateException | SecurityException ignored) {
+                }
             }
         }
-        attachedTmuxSessionIds.clear();
-        synchronized (exitedSnapshotLock) {
-            recentlyExitedScrollbacks.clear();
-            recentlyExitedOrder.clear();
+    }
+
+    private void reapTestResourcesQuietly() {
+        if (!testCleanupDone.compareAndSet(false, true)) {
+            return;
         }
-        synchronized (recentAlertsLock) {
-            recentAlerts.clear();
+        if (!windowsFallbackMode && isTestTmuxSocket(tmuxSocketName)) {
+            try {
+                BoundedProcessRunner.run(
+                        List.of(resolveTmuxBinaryPath(), "-L", tmuxSocketName, "kill-server"),
+                        2_000L,
+                        4_096);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (ownedEphemeralHomeDir != null) {
+            deleteOwnedEphemeralHomeQuietly(ownedEphemeralHomeDir);
+        }
+    }
+
+    private static void deleteOwnedEphemeralHomeQuietly(Path dir) {
+        if (dir == null || dir.getFileName() == null) {
+            return;
+        }
+        if (!dir.getFileName().toString().startsWith(EPHEMERAL_HOME_PREFIX)) {
+            return;
+        }
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(dir)) {
+            return;
+        }
+        try {
+            Files.walkFileTree(
+                    dir,
+                    EnumSet.noneOf(FileVisitOption.class),
+                    8,
+                    new SimpleFileVisitor<Path>() {
+                        @Override
+                        public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
+                            if (!Files.isSymbolicLink(d)) {
+                                if (ServerRetrospectiveStore.supportsPosix(d)) {
+                                    try {
+                                        Files.setPosixFilePermissions(d, PERMS_0700);
+                                    } catch (IOException | UnsupportedOperationException ignored) {
+                                    }
+                                }
+                                d.toFile().setWritable(true, true);
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                            try {
+                                if (!Files.isSymbolicLink(file)) {
+                                    file.toFile().setWritable(true, true);
+                                }
+                                Files.deleteIfExists(file);
+                            } catch (IOException ignored) {
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                            return FileVisitResult.CONTINUE;
+                        }
+
+                        @Override
+                        public FileVisitResult postVisitDirectory(Path d, IOException exc) {
+                            try {
+                                Files.deleteIfExists(d);
+                            } catch (IOException ignored) {
+                            }
+                            return FileVisitResult.CONTINUE;
+                        }
+                    });
+        } catch (IOException | RuntimeException ignored) {
         }
     }
 

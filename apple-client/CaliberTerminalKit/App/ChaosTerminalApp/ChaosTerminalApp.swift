@@ -154,8 +154,11 @@ final class ChaosTerminalAppModel: ObservableObject {
                 activeHostId = profile.hostId
                 // Stay in reconnecting state until an actual TLS 1.3 leaf-SPKI handshake succeeds.
                 reconnectMachine = CaliberReconnectStateMachine(preference: profile.endpointPreference)
+                let endpointLabel = profile.lanHost.isEmpty
+                    ? (profile.internetEndpoint ?? profile.hostId)
+                    : "\(profile.lanHost):\(profile.lanPort)"
                 viewport.append(
-                    "[paired] \(profile.displayName) (\(profile.lanHost):\(profile.lanPort)) saved to Keychain (pending TLS 1.3 SPKI handshake)"
+                    "[paired] \(profile.displayName) (\(endpointLabel)) saved to Keychain (pending TLS 1.3 SPKI handshake)"
                 )
                 pairingUriInput = ""
                 showPairingSheet = false
@@ -166,7 +169,7 @@ final class ChaosTerminalAppModel: ObservableObject {
                 pairingErrorMessage = "Unable to persist host profile to Keychain."
             }
         } catch {
-            pairingErrorMessage = "Invalid Single-QR pairing URI. Expected chaosterm://pair?host=...&spki=<64-hex>."
+            pairingErrorMessage = "Invalid Single-QR pairing URI. Expected chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."
         }
     }
 
@@ -245,7 +248,10 @@ final class ChaosTerminalAppModel: ObservableObject {
         viewport.append("Chaos Terminal iOS (\(bundleVersion.versionName))")
         viewport.append("TLS 1.3 leaf SPKI pinning ready. Allow sudo: OFF by default.")
         if let active = activeProfile {
-            viewport.append("Active workstation: \(active.displayName) (\(active.lanHost):\(active.lanPort))")
+            let endpointLabel = active.lanHost.isEmpty
+                ? (active.internetEndpoint ?? active.hostId)
+                : "\(active.lanHost):\(active.lanPort)"
+            viewport.append("Active workstation: \(active.displayName) (\(endpointLabel))")
         } else {
             viewport.append("Tap Pair to enroll a workstation via Single-QR SPKI code.")
         }
@@ -499,7 +505,7 @@ struct ChaosTerminalRootView: View {
                     }
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Paste a chaosterm://pair URI from your workstation daemon.")
+                        Text("Paste a chaosterm://pair/v1 URI from your workstation daemon.")
                             .font(.system(size: 13))
                             .foregroundStyle(pal.muted)
                         pairingUriField(pal: pal)

@@ -2,6 +2,7 @@
 """Fast Linux/Windows structural CI gate for the xtool iOS SwiftPM app bundle (#337)."""
 from __future__ import annotations
 
+import json
 import pathlib
 import plistlib
 import re
@@ -25,6 +26,7 @@ APP_ICON = APPLE_ROOT / "Support/AppIcon.png"
 APP_MAIN_SWIFT = APPLE_ROOT / "App/ChaosTerminalApp/ChaosTerminalApp.swift"
 PAIRING_STATE_SWIFT = APPLE_ROOT / "Sources/CaliberAppPairingAndState.swift"
 PAIRING_TEST_SWIFT = APPLE_ROOT / "Tests/CaliberTerminalKitTests/CaliberAppPairingAndStateTests.swift"
+SHARED_PAIRING_VECTORS = pathlib.PurePosixPath("protocol-core/src/test/resources/fixtures/single-qr-pairing-v1-vectors.json")
 
 EXPECTED_BUNDLE_ID = "io.shafthq.chaosterm.ios"
 EXPECTED_PRODUCT = "ChaosTerminalApp"
@@ -244,10 +246,32 @@ def validate(repo_root: pathlib.Path) -> list[str]:
         errors.append(
             f'{PAIRING_STATE_SWIFT.as_posix()}: defaultPlaceholderHost must be "{EXPECTED_PLACEHOLDER_HOST}" (RFC 5737)'
         )
+    for required_v1_token in ('requiredPath = "/v1"', 'requiredTlsProtocol = "TLSv1.3"', 'params["serverSpki"]', 'params["nextServerSpki"]', 'params["clientSpki"]'):
+        if required_v1_token not in pairing_code:
+            errors.append(
+                f"{PAIRING_STATE_SWIFT.as_posix()}: missing canonical chaosterm://pair/v1 token {required_v1_token!r}"
+            )
     if "CaliberPairingUriParser.defaultPlaceholderUri" not in app_code:
         errors.append(
             f"{APP_MAIN_SWIFT.as_posix()}: pairing field must use CaliberPairingUriParser.defaultPlaceholderUri"
         )
+    if "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..." not in app_code:
+        errors.append(
+            f"{APP_MAIN_SWIFT.as_posix()}: pairing error prompt must cite chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."
+        )
+    vectors_path = repo_root / SHARED_PAIRING_VECTORS
+    if (repo_root / "protocol-core").is_dir():
+        if not vectors_path.is_file():
+            errors.append(f"Missing shared pairing golden vector fixture: {SHARED_PAIRING_VECTORS.as_posix()}")
+        else:
+            try:
+                vec_data = json.loads(vectors_path.read_text(encoding="utf-8"))
+                if not isinstance(vec_data.get("valid"), list) or not vec_data["valid"]:
+                    errors.append(f"{SHARED_PAIRING_VECTORS.as_posix()}: must contain non-empty 'valid' vector list")
+                if not isinstance(vec_data.get("invalid"), list) or not vec_data["invalid"]:
+                    errors.append(f"{SHARED_PAIRING_VECTORS.as_posix()}: must contain non-empty 'invalid' vector list")
+            except Exception as exc:
+                errors.append(f"{SHARED_PAIRING_VECTORS.as_posix()}: invalid JSON ({exc})")
     for subdir in ("App", "Sources"):
         base_dir = repo_root / APPLE_ROOT / subdir
         if base_dir.is_dir():

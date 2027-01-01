@@ -17,7 +17,7 @@ interactively, and in numbered baby steps while asking only the minimum required
 
 2. Preview the cross-OS install plan first with `python3 scripts/install_and_sign.py --dry-run`
    and ask me which target I want (`[1] Companion Server`, `[2] Signed Android APK`,
-   `[3] Signed iOS IPA`, `[4] Companion + APK`, or `[5] All`) plus only the minimum required inputs:
+   `[3] Signed iOS IPA (UI Preview)`, `[4] Companion + APK`, or `[5] All`) plus only the minimum required inputs:
    - For Android hardware-sealed pairing: my Android Wi-Fi MAC address (or phone LAN IPv4 so you
      can list neighbors via `python3 scripts/chaos_phone_fingerprint.py --list-neighbors`), factory
      device serial number (Settings -> About phone -> Status information), explicit OIDC account
@@ -43,11 +43,17 @@ interactively, and in numbered baby steps while asking only the minimum required
      APK (`android-app/build/standalone/chaosterm-android-release-signed.apk`), and verify parity via
      `python3 scripts/test_provisioning_parity.py`.
 
-4. iOS `xtool` Path (when selected — NO `Xcode.xip` needed to install release `.ipa`!):
+4. iOS `xtool` Path (UI Preview — NO `Xcode.xip` needed to install release `.ipa`!):
+   - UI Preview Notice: the iOS app currently ships Keychain persistence, UI chrome, `NWPathMonitor`,
+     and unified `chaosterm://pair/v1` URI parsing (`#418`), with live SPKI-pinned TLS 1.3 daemon
+     transport tracked in `#419` (camera QR scanner in `#420`). Warn me before installing.
    - Ensure `xtool` (v1.27.0+), `zip`, `unzip`, and OS USB bridge (`usbmuxd` on Linux, `usbipd-win` on
      Windows + `usbmuxd` / `USBMUXD_SOCKET_ADDRESS` inside WSL2, or native macOS `usbmuxd`) are ready.
    - Check auth with `xtool auth status` (redacting Apple ID/tokens in any summary) and prompt me to
      run `xtool auth` interactively only if not authenticated.
+   - Troubleshooting (`xtool auth` Apple error `-20970`): password sign-in may fail with Apple error
+     `-20970` due to upstream `xtool-org/xtool#566` (https://github.com/xtool-org/xtool/issues/566);
+     check upstream issue status/updated `xtool` release before retrying.
    - Check connected iOS devices non-blockingly with `xtool devices --no-wait`.
    - Download the latest `chaos-terminal-v<calver>-ios-unsigned.ipa` + `SHA256SUMS.txt` from GitHub
      Releases (verifying SHA-256 before install!), or on macOS optionally build from source via

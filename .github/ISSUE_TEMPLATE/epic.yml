@@ -10,6 +10,7 @@ body:
       description: Check all taxonomy areas covered by this Wave Epic (`.github/issue-taxonomy.json`).
       options:
         - label: "area:android"
+        - label: "area:ios"
         - label: "area:protocol-core"
         - label: "area:server"
         - label: "accessibility"

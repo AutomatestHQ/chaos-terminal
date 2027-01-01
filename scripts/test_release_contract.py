@@ -439,6 +439,175 @@ class ReleaseContractTest(unittest.TestCase):
                     res_xdg = rc.upgrade_local_daemon(jar_xdg, home_dir=None, dry_run=True)
                 self.assertEqual(res_xdg["spki_config_file"], str(lock))
 
+    def test_sealed_apk_allowlist_and_daemon_jar_and_unsealed_rejections(self) -> None:
+        version = "4.20270101.8"
+        vcode = ct_version.version_to_android_code(version)
+        fake_aapt2 = (
+            f"package: name='io.shafthq.chaosterm.android' versionCode='{vcode}' versionName='{version}'\n"
+            "application-label:'Chaos Terminal'\n"
+        )
+
+        def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            exe = Path(cmd[0]).name.lower()
+            if exe.startswith("aapt2"):
+                return subprocess.CompletedProcess(cmd, 0, stdout=fake_aapt2, stderr="")
+            if exe.startswith("apksigner"):
+                return subprocess.CompletedProcess(cmd, 0, stdout="Verifies\n", stderr="")
+            if cmd[:3] == ["rclone", "lsjson", "--files-only"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+            raise AssertionError(f"unexpected cmd: {cmd}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dist = _make_fake_dist(root, version=version)
+            apk_name = f"chaos-terminal-v{version}.apk"
+            jar_name = f"chaos-terminal-daemon-v{version}.jar"
+
+            # Add legitimate owner-sealed entries inside APK
+            with zipfile.ZipFile(dist / apk_name, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"manifest")
+                zf.writestr("classes.dex", b"dex\n035\x00")
+                zf.writestr("assets/chaosterm-lock.properties", "SERVER_SPKI_SHA256=" + ("a" * 64) + "\n")
+                zf.writestr("assets/certs/android-client-mtls.p12", b"fake-pkcs12")
+            rc.write_and_verify_sha256sums(dist, [jar_name, apk_name, "RELEASE_META.json"])
+
+            with mock.patch.object(rc.subprocess, "run", side_effect=fake_run):
+                # 1. Unsealed mode MUST reject sealed APK assets fail-closed
+                with self.assertRaises(RuntimeError):
+                    rc.verify_dist_dir(
+                        dist,
+                        allow_unsigned_apk=True,
+                        sealed=False,
+                        aapt2_bin=Path("/usr/bin/aapt2"),
+                    )
+
+                # 2. Explicit --sealed mode accepts exact allowlisted sealed APK entries
+                verified = rc.verify_dist_dir(
+                    dist,
+                    allow_unsigned_apk=True,
+                    sealed=True,
+                    aapt2_bin=Path("/usr/bin/aapt2"),
+                )
+                self.assertTrue(verified["ok"])
+
+                # 3. publish-drive --sealed --dry-run accepts sealed APK
+                pub = rc.publish_flat_drive(
+                    dist,
+                    remote="gdrive:chaos-terminal",
+                    dry_run=True,
+                    sealed=True,
+                    aapt2_bin=Path("/usr/bin/aapt2"),
+                    apksigner_bin=Path("/usr/bin/apksigner"),
+                )
+                self.assertTrue(pub["ok"])
+
+            # 4. Sealed APK MUST STILL reject non-allowlisted secrets/keys (wrong path, other .p12, backslash)
+            for bad_entry in (
+                "chaosterm-lock.properties",
+                "assets/certs/other.p12",
+                r"assets\chaosterm-lock.properties",
+                "assets/android-release-signing.p12",
+            ):
+                bad_apk = root / "bad-sealed.apk"
+                with zipfile.ZipFile(bad_apk, "w") as zf:
+                    zf.writestr("AndroidManifest.xml", b"manifest")
+                    zf.writestr("classes.dex", b"dex\n035\x00")
+                    zi = zipfile.ZipInfo("placeholder")
+                    zi.filename = bad_entry
+                    zf.writestr(zi, b"secret")
+                with self.assertRaises(RuntimeError, msg=bad_entry):
+                    rc.verify_android_apk_contract(
+                        bad_apk,
+                        version,
+                        vcode,
+                        require_signature=False,
+                        sealed=True,
+                        aapt2_bin=Path("/usr/bin/aapt2"),
+                    )
+
+            # 5. Daemon JAR MUST ALWAYS reject .p12 and chaosterm-lock.properties even with --sealed
+            for jar_secret in ("assets/chaosterm-lock.properties", "assets/certs/android-client-mtls.p12"):
+                dist_bad_jar = _make_fake_dist(root / f"jar_{abs(hash(jar_secret))}", version=version)
+                with zipfile.ZipFile(dist_bad_jar / jar_name, "a") as zf:
+                    zf.writestr(jar_secret, b"secret")
+                rc.write_and_verify_sha256sums(dist_bad_jar, [jar_name, apk_name, "RELEASE_META.json"])
+                with mock.patch.object(rc.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaises(RuntimeError, msg=jar_secret):
+                        rc.verify_dist_dir(
+                            dist_bad_jar,
+                            allow_unsigned_apk=True,
+                            sealed=True,
+                            aapt2_bin=Path("/usr/bin/aapt2"),
+                        )
+
+    def test_canonical_keystore_path_lookup_env_flag_and_legacy_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td) / "home"
+            fake_home.mkdir(mode=0o700)
+            canonical_dir = fake_home / ".config" / "chaos-terminal" / ".chaosterm-secrets"
+            legacy_dir = fake_home / ".chaosterm-secrets"
+
+            clean_env = {
+                "CHAOSTERM_ANDROID_KEYSTORE": "",
+                "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE": "",
+                "XDG_CONFIG_HOME": "",
+                "APPDATA": "",
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=False), \
+                 mock.patch.object(rc.Path, "home", return_value=fake_home):
+                # Neither exists -> defaults to canonical ~/.config/chaos-terminal/.chaosterm-secrets
+                ks, pw = rc._signing_paths()
+                self.assertEqual(ks, canonical_dir / "android-release-signing.p12")
+                self.assertEqual(pw, canonical_dir / "android-release-signing.json")
+
+                # Legacy exists while canonical absent -> falls back cleanly to legacy
+                legacy_dir.mkdir(parents=True, mode=0o700)
+                (legacy_dir / "android-release-signing.p12").write_bytes(b"legacy-ks")
+                (legacy_dir / "android-release-signing.pass").write_text("legacy-pw\n", encoding="utf-8")
+                ks_leg, pw_leg = rc._signing_paths()
+                self.assertEqual(ks_leg, legacy_dir / "android-release-signing.p12")
+                self.assertEqual(pw_leg, legacy_dir / "android-release-signing.pass")
+
+                # Canonical exists (.json matches provision_and_lock.py & build-apk.sh) -> takes precedence over legacy
+                canonical_dir.mkdir(parents=True, mode=0o700)
+                (canonical_dir / "android-release-signing.p12").write_bytes(b"canon-ks")
+                (canonical_dir / "android-release-signing.json").write_text('{"alias":"ct"}\n', encoding="utf-8")
+                ks_can, pw_can = rc._signing_paths()
+                self.assertEqual(ks_can, canonical_dir / "android-release-signing.p12")
+                self.assertEqual(pw_can, canonical_dir / "android-release-signing.json")
+                self.assertEqual(rc._check_signing_files_readable(), [])
+
+                # Symlinked XDG_CONFIG_HOME must NOT be dereferenced past NOFOLLOW_LINKS
+                if os.name == "posix":
+                    sym_xdg = Path(td) / "sym_xdg"
+                    sym_xdg.symlink_to(fake_home / ".config")
+                    with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(sym_xdg)}, clear=False):
+                        missing_sym = rc._check_signing_files_readable()
+                        self.assertEqual(len(missing_sym), 2)
+
+                # Explicit CLI flag overrides both env and canonical
+                explicit_ks = Path(td) / "explicit.p12"
+                explicit_pw = Path(td) / "explicit.pass"
+                explicit_ks.write_bytes(b"exp")
+                explicit_pw.write_text("exp\n", encoding="utf-8")
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "CHAOSTERM_ANDROID_KEYSTORE": str(legacy_dir / "android-release-signing.p12"),
+                        "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE": str(legacy_dir / "android-release-signing.pass"),
+                    },
+                    clear=False,
+                ):
+                    ks_env, pw_env = rc._signing_paths()
+                    self.assertEqual(ks_env, legacy_dir / "android-release-signing.p12")
+                    self.assertEqual(pw_env, legacy_dir / "android-release-signing.pass")
+
+                    ks_flag, pw_flag = rc._signing_paths(
+                        keystore_path=explicit_ks, keystore_pass_file=explicit_pw
+                    )
+                    self.assertEqual(ks_flag, explicit_ks)
+                    self.assertEqual(pw_flag, explicit_pw)
+
 
 if __name__ == "__main__":
     unittest.main()

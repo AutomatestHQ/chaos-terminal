@@ -77,7 +77,7 @@ public final class FleetAndroidHostsE2ETest {
                 },
                 null);
 
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-e2e");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-e2e"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -284,7 +284,7 @@ public final class FleetAndroidHostsE2ETest {
                 expectedAdbPeerId, 80, 24, "/data/../system/bin/sh"))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-merge");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-merge"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -431,7 +431,7 @@ public final class FleetAndroidHostsE2ETest {
         List<String> clampedArgv = bridge.resolveAdbShellCommand(adbPeerId, 5, 999, null);
         Assertions.assertThat(clampedArgv.get(4)).isEqualTo("stty cols 20 rows 200 2>/dev/null; exec /system/bin/sh -i");
 
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-relay");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-relay"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -529,7 +529,7 @@ public final class FleetAndroidHostsE2ETest {
 
         // Verify fleetMeshPeers strictly caps at FleetHostPeerContract.MAX_PEERS by evicting lowest generationEpoch
         TestHarness h = createHarness(false);
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-cap");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-cap"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -579,7 +579,7 @@ public final class FleetAndroidHostsE2ETest {
         AtomicReference<FleetHostPeerContract.WakeOnReconnectNotice> listenerCaptured =
                 new AtomicReference<>();
 
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-wake");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-wake"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -909,7 +909,7 @@ public final class FleetAndroidHostsE2ETest {
                 req -> new FakeRemoteSessionHandle(req, "android-echo:"),
                 null);
 
-        try (PtySessionManager ptyMgr = new PtySessionManager(false, "chaosterm-test-fleet-attach-e2e");
+        try (PtySessionManager ptyMgr = new PtySessionManager(false, newIsolatedTestTmuxSocket("fleet-attach-e2e"));
              MtlsWebSocketServer server = new MtlsWebSocketServer(
                      h.serverCfg, h.srvSsl, 0, InetAddress.getLoopbackAddress(),
                      h.arpGate, h.oidcVerifier, ptyMgr)) {
@@ -1316,6 +1316,101 @@ public final class FleetAndroidHostsE2ETest {
 
     private static String b64Url(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static final java.util.Set<String> TRACKED_TEST_TMUX_SOCKETS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(
+                new Thread(FleetAndroidHostsE2ETest::reapTrackedTestTmuxSockets, "fleet-e2e-tmux-reaper"));
+    }
+
+    private static String newIsolatedTestTmuxSocket(String label) {
+        String s = "chaosterm-test-" + label + "-"
+                + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        TRACKED_TEST_TMUX_SOCKETS.add(s);
+        return s;
+    }
+
+    private static void reapTrackedTestTmuxSockets() {
+        if (PtySessionManager.isWindowsHost()) {
+            TRACKED_TEST_TMUX_SOCKETS.clear();
+            return;
+        }
+        for (String sock : TRACKED_TEST_TMUX_SOCKETS) {
+            if (PtySessionManager.isTestTmuxSocket(sock)) {
+                try {
+                    BoundedProcessRunner.run(
+                            List.of(PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "kill-server"),
+                            2_000L,
+                            4_096);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        TRACKED_TEST_TMUX_SOCKETS.clear();
+    }
+
+    @org.testng.annotations.AfterMethod(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterMethod() {
+        reapTrackedTestTmuxSockets();
+    }
+
+    @org.testng.annotations.AfterClass(alwaysRun = true)
+    public void cleanupIsolatedTestTmuxSocketsAfterClass() {
+        reapTrackedTestTmuxSockets();
+    }
+
+    @Test(groups = "posix-pty", timeOut = 20_000L)
+    public void testForcedFailureReapsTestTmuxServerAndEphemeralHome() throws Exception {
+        if (PtySessionManager.isWindowsHost()) {
+            return;
+        }
+        Assertions.assertThat(PtySessionManager.isTestTmuxSocket(null)).isFalse();
+        Assertions.assertThat(PtySessionManager.isTestTmuxSocket("default")).isFalse();
+        Assertions.assertThat(PtySessionManager.isTestTmuxSocket("user-prod-socket")).isFalse();
+
+        String sock = newIsolatedTestTmuxSocket("reap-check");
+        Assertions.assertThat(PtySessionManager.isTestTmuxSocket(sock)).isTrue();
+        AtomicReference<Path> capturedEphemeralHome = new AtomicReference<>();
+
+        Assertions.assertThatThrownBy(() -> {
+            try (PtySessionManager ptyMgr = new PtySessionManager(false, sock)) {
+                Path ephemeralHome = ptyMgr.ownedEphemeralHomeDir();
+                Assertions.assertThat(ephemeralHome).isNotNull();
+                Assertions.assertThat(Files.exists(ephemeralHome, java.nio.file.LinkOption.NOFOLLOW_LINKS)).isTrue();
+                capturedEphemeralHome.set(ephemeralHome);
+
+                ptyMgr.startSession(
+                        "reap-probe",
+                        System.getProperty("java.io.tmpdir"),
+                        80,
+                        24,
+                        "/bin/sh");
+                throw new IllegalStateException("simulated test assertion failure");
+            }
+        }).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("simulated test assertion failure");
+
+        Path ephemeralHome = capturedEphemeralHome.get();
+        Assertions.assertThat(ephemeralHome).isNotNull();
+        Assertions.assertThat(Files.exists(ephemeralHome, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                .as("Owned chaosterm-ephemeral-home-* directory must be deleted on PtySessionManager.close()")
+                .isFalse();
+
+        if (PtySessionManager.probeTmuxAvailable()) {
+            Process probe = new ProcessBuilder(
+                    PtySessionManager.resolveTmuxBinaryPath(), "-L", sock, "list-sessions")
+                    .redirectErrorStream(true)
+                    .start();
+            String output = new String(probe.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            boolean finished = probe.waitFor(5, TimeUnit.SECONDS);
+            Assertions.assertThat(finished).isTrue();
+            Assertions.assertThat(probe.exitValue())
+                    .as("Isolated test tmux server must be reaped after close(): %s", output)
+                    .isNotEqualTo(0);
+        }
     }
 
     private static String b64UrlUnsigned(BigInteger bi) {

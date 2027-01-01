@@ -10,6 +10,7 @@ body:
       description: Primary subsystem impacted by this enhancement (`.github/issue-taxonomy.json`).
       options:
         - "area:android"
+        - "area:ios"
         - "area:protocol-core"
         - "area:server"
         - "accessibility"

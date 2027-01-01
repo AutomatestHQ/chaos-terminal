@@ -46,6 +46,12 @@
       "description": "android-app module (UI, IME key dock, StrongBox vault, ForegroundService watch)"
     },
     {
+      "name": "area:ios",
+      "category": "area",
+      "color": "0a84ff",
+      "description": "apple-client / CaliberTerminalKit iOS client (UI Preview until live TLS 1.3 transport ships)"
+    },
+    {
       "name": "area:protocol-core",
       "category": "area",
       "color": "0e8a16",
