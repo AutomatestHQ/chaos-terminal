@@ -1682,11 +1682,11 @@ final class TerminalUiKit {
         }
         if (active.isTaskFinished()) {
             if (totalSubs > 0) {
-                return "Turn Done · "
+                return "Done · "
                         + totalSubs
                         + (totalSubs == 1 ? " subagent" : " subagents");
             }
-            return "Turn Done";
+            return "Done";
         }
         if (!active.running()) {
             return "Exited";

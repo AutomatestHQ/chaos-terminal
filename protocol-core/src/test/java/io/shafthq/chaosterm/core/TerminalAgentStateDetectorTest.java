@@ -1699,4 +1699,32 @@ public final class TerminalAgentStateDetectorTest {
                 new ProcSnapshot(1_000L, 2_600L, "claude", AgentKind.CLAUDE, "claude", 0, "", false, 0L);
         Assertions.assertThat(agentDet.evaluate(idleClaude, staleDone, 2_500L).currentState()).isEqualTo(ActivityState.TASK_FINISHED);
     }
+
+    @org.testng.annotations.Test
+    public void testAllTenChaosEngineProvidersAndWrapperTtyTurnCompletion() {
+        org.assertj.core.api.Assertions.assertThat(TerminalAgentStateDetector.AgentKind.fromWireName("cli-agent"))
+                .isEqualTo(TerminalAgentStateDetector.AgentKind.CLI_AGENT);
+        org.assertj.core.api.Assertions.assertThat(TerminalAgentStateDetector.AgentKind.fromWireName("grok-bot"))
+                .isEqualTo(TerminalAgentStateDetector.AgentKind.GROK_BOT);
+        org.assertj.core.api.Assertions.assertThat(TerminalAgentStateDetector.AgentKind.fromWireName("openbot"))
+                .isEqualTo(TerminalAgentStateDetector.AgentKind.OPENBOT);
+
+        AnsiTerminalBuffer buf = new AnsiTerminalBuffer(100, 24, 200);
+        TerminalAgentStateDetector det = new TerminalAgentStateDetector(buf);
+        String workFrame = "• Bash(python3 run.py) (esc to cancel)\r\nRunning task...\r\n? for shortcuts   auto · Orchestrator\r\n";
+        det.onPtyOutput(workFrame, 1_000L);
+        // Simulate wrapper binary owning foreground PGID while proc.agentKind is NONE (agy identified from viewport)
+        ProcSnapshot wrapperFg =
+                new ProcSnapshot(100L, 200L, "node", AgentKind.NONE, "", 0, "", false, 1_000L);
+        StepEvaluation s1 = det.evaluate(wrapperFg, 1_000L);
+        Assertions.assertThat(s1.currentState()).isEqualTo(ActivityState.WORKING);
+
+        String doneFrame = "\u001b[2J\u001b[H• Bash(python3 run.py) (ctrl+o to expand)\r\nReady whenever you approve.\r\n> \r\n? for shortcuts   auto · Orchestrator\r\n";
+        det.onPtyOutput(doneFrame, 3_500L);
+        det.evaluate(wrapperFg, 3_500L);
+        StepEvaluation sDone = det.evaluate(wrapperFg, 10_000L);
+        Assertions.assertThat(sDone.currentState()).isEqualTo(ActivityState.TASK_FINISHED);
+        Assertions.assertThat(sDone.alert()).isNotNull();
+        Assertions.assertThat(sDone.alert().alertKind()).isEqualTo(AlertKind.TASK_FINISHED);
+    }
 }

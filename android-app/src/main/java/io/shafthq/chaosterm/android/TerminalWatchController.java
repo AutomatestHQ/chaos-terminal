@@ -190,12 +190,36 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         }
     }
 
+    private long lastConnectAttemptNetworkHandle = 0L;
+    private boolean pausedWatchArmed = false;
+    private final java.util.concurrent.atomic.AtomicBoolean bootCompletedSeenInProcess =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     static boolean shouldReconnectOnValidatedNetworkCallback(
             long previousValidatedHandle,
             long incomingValidatedHandle,
             boolean wsAuthenticated,
             boolean wsHandshakeInFlight) {
+        return shouldReconnectOnValidatedNetworkCallback(
+                previousValidatedHandle,
+                incomingValidatedHandle,
+                wsAuthenticated,
+                wsHandshakeInFlight,
+                0L);
+    }
+
+    static boolean shouldReconnectOnValidatedNetworkCallback(
+            long previousValidatedHandle,
+            long incomingValidatedHandle,
+            boolean wsAuthenticated,
+            boolean wsHandshakeInFlight,
+            long inFlightNetworkHandle) {
         if (incomingValidatedHandle == 0L) {
+            return false;
+        }
+        if (wsHandshakeInFlight
+                && inFlightNetworkHandle != 0L
+                && inFlightNetworkHandle == incomingValidatedHandle) {
             return false;
         }
         if (previousValidatedHandle == 0L) {
@@ -299,6 +323,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 activeNetworkCallback = null;
                 lastValidatedNetwork = null;
                 lastValidatedNetworkHandle = 0L;
+                wsClient.setTransportNetworkAvailable(true);
             }
         } else if (!wantMonitoring && activeNetworkCallback != null) {
             try {
@@ -308,6 +333,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             activeNetworkCallback = null;
             lastValidatedNetwork = null;
             lastValidatedNetworkHandle = 0L;
+            wsClient.setTransportNetworkAvailable(true);
         }
     }
 
@@ -320,6 +346,22 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             if (caps != null
                     && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                 handleValidatedNetworkHandoff(network);
+            } else if (caps != null
+                    && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                wsClient.setTransportNetworkAvailable(true);
+                if (isAuthAndIntegrityReady()
+                        && (policy.isActivityForegrounded()
+                                || policy.isFgsRunning()
+                                || policy.isBootRestoreEligible())
+                        && !wsClient.isAuthenticated()
+                        && !wsClient.isHandshakeInFlight()) {
+                    long incomingHandle = extractNetworkHandleSafe(network);
+                    if (incomingHandle != 0L) {
+                        this.lastConnectAttemptNetworkHandle = incomingHandle;
+                    }
+                    wsClient.reconnectNow();
+                }
             }
         } catch (RuntimeException ignored) {
         }
@@ -333,6 +375,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         if (lostHandle != 0L && lostHandle == this.lastValidatedNetworkHandle) {
             this.lastValidatedNetwork = null;
             this.lastValidatedNetworkHandle = 0L;
+            wsClient.setTransportNetworkAvailable(false);
         }
         DiagnosticRetrospectiveStore.recordEvent(
                 appContext,
@@ -349,6 +392,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
         long incomingHandle = extractNetworkHandleSafe(network);
         this.lastValidatedNetwork = network;
         this.lastValidatedNetworkHandle = incomingHandle;
+        wsClient.setTransportNetworkAvailable(true);
         if (!isAuthAndIntegrityReady()) {
             return;
         }
@@ -363,7 +407,9 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 previousHandle,
                 incomingHandle,
                 wsClient.isAuthenticated(),
-                wsClient.isHandshakeInFlight())) {
+                wsClient.isHandshakeInFlight(),
+                this.lastConnectAttemptNetworkHandle)) {
+            this.lastConnectAttemptNetworkHandle = incomingHandle;
             DiagnosticRetrospectiveStore.recordEvent(
                     appContext,
                     "network_handoff",
@@ -586,15 +632,55 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
     }
 
     void onActivityStarted(boolean readyToConnect) {
+        this.pausedWatchArmed = false;
         refreshNotificationPermissionState();
         resetBackgroundTrackingState();
         boolean hasSavedSession = readyToConnect && isAuthAndIntegrityReady();
+        if (this.lastValidatedNetworkHandle != 0L) {
+            this.lastConnectAttemptNetworkHandle = this.lastValidatedNetworkHandle;
+        }
         policy.onActivityForegrounded(hasSavedSession, wsClient.isAuthenticated());
         syncNetworkCallbackRegistration();
         notifyWatchUiObserver();
     }
 
+    void onActivityPaused() {
+        refreshNotificationPermissionState();
+        boolean authReady = isAuthAndIntegrityReady();
+        if (!authReady || !policy.isNotificationsEnabled() || !areNotificationsPermitted()) {
+            return;
+        }
+        List<String> working = collectWorkingSessionIds();
+        List<String> awaiting = collectAwaitingInputSessionIds();
+        boolean wantBackgroundWatch =
+                policy.isWatchPinned()
+                        || (policy.isAutoWatchEnabled()
+                                && (!working.isEmpty() || !awaiting.isEmpty()));
+        if (!wantBackgroundWatch) {
+            return;
+        }
+        List<TerminalSessionModel> liveSnapshot =
+                wsClient.isAuthenticated() ? wsClient.snapshotSessions() : Collections.emptyList();
+        resetBackgroundTrackingState();
+        policy.onActivityStopped(true, working, awaiting);
+        this.pausedWatchArmed = policy.isFgsRunning();
+        syncNetworkCallbackRegistration();
+        if (this.pausedWatchArmed && wsClient.isAuthenticated()) {
+            seedBackgroundActivityStates(
+                    liveSnapshot, bgLastActivityStateBySession, bgObservedWorkingSessions);
+            bgStateSeededFromLiveAuth = true;
+        }
+        notifyWatchUiObserver();
+    }
+
     void onActivityStopped() {
+        if (this.pausedWatchArmed && policy.isFgsRunning()) {
+            this.pausedWatchArmed = false;
+            syncNetworkCallbackRegistration();
+            notifyWatchUiObserver();
+            return;
+        }
+        this.pausedWatchArmed = false;
         refreshNotificationPermissionState();
         boolean authReady = isAuthAndIntegrityReady();
         resetBackgroundTrackingState();
@@ -625,7 +711,24 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
 
     void onBootOrPackageReplaced(String action, Runnable onComplete) {
         final String safeAction = sanitizeActionTag(action);
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                && !bootCompletedSeenInProcess.compareAndSet(false, true)) {
+            if (onComplete != null) {
+                onComplete.run();
+            }
+            return;
+        }
         try {
+            if (policy.isActivityForegrounded()) {
+                DiagnosticRetrospectiveStore.recordEvent(
+                        appContext,
+                        "boot_restore",
+                        safeAction + " restored=false reason=fg_active");
+                if (onComplete != null) {
+                    onComplete.run();
+                }
+                return;
+            }
             refreshNotificationPermissionState();
             if (!policy.isNotificationsEnabled()
                     || !policy.isAutoWatchEnabled()
@@ -671,18 +774,24 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                                                     () -> {
                                                         try {
                                                             refreshNotificationPermissionState();
-                                                            boolean restored =
-                                                                    policy.onBootOrPackageReplaced(
-                                                                            pairedAndAuthReady,
-                                                                            areNotificationsPermitted(),
-                                                                            allowFgsStart,
-                                                                            false);
+                                                            WatchLifecyclePolicy.BootRestoreOutcome
+                                                                    outcome =
+                                                                            policy
+                                                                                    .evaluateBootOrPackageReplaced(
+                                                                                            pairedAndAuthReady,
+                                                                                            areNotificationsPermitted(),
+                                                                                            allowFgsStart,
+                                                                                            false,
+                                                                                            false);
+                                                            boolean restored = outcome.restored();
                                                             DiagnosticRetrospectiveStore.recordEvent(
                                                                     appContext,
                                                                     "boot_restore",
                                                                     safeAction
                                                                             + " restored="
                                                                             + restored
+                                                                            + " reason="
+                                                                            + outcome.reasonTag()
                                                                             + " paired="
                                                                             + pairedAndAuthReady
                                                                             + " allowFgs="
@@ -1782,7 +1891,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
 
     @Override
     public void onOfflineReconnecting(int attempt, long nextDelayMs, String reason) {
-        if (attempt == 1 || attempt % 5 == 0) {
+        if (attempt == 1) {
+            DiagnosticRetrospectiveStore.recordEvent(appContext, "ws_offline", reason);
+        }
+        if (nextDelayMs > 0L && (attempt == 1 || attempt % 5 == 0)) {
             DiagnosticRetrospectiveStore.recordEvent(
                     appContext,
                     "ws_reconnect",

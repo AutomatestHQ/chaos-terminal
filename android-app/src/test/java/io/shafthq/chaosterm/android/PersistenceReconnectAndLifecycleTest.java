@@ -264,16 +264,12 @@ public final class PersistenceReconnectAndLifecycleTest {
         WatchLifecyclePolicy api35Policy = new WatchLifecyclePolicy(clock::get, api35Actions);
         Assertions.assertThat(
                         api35Policy.onBootOrPackageReplaced(true, true, false, false))
-                .isTrue();
-        Assertions.assertThat(api35Policy.isBootRestoreEligible()).isTrue();
-        Assertions.assertThat(api35Policy.safetyFuseDeadlineElapsedMs())
-                .isGreaterThan(clock.get());
-        Assertions.assertThat(api35Policy.nextTimerDeadlineElapsedMs())
-                .isEqualTo(api35Policy.safetyFuseDeadlineElapsedMs());
+                .isFalse();
+        Assertions.assertThat(api35Policy.isBootRestoreEligible()).isFalse();
+        Assertions.assertThat(api35Policy.isQuietWatchActive()).isFalse();
         Assertions.assertThat(api35Policy.isFgsRunning()).isFalse();
-        Assertions.assertThat(api35Policy.isBootRestoreEligible()).isTrue();
+        Assertions.assertThat(api35Actions.connectCalls.get()).isZero();
         Assertions.assertThat(api35Actions.startFgsCalls.get()).isZero();
-        Assertions.assertThat(api35Actions.connectCalls.get()).isEqualTo(1);
 
         // P1-1: Foreground-clobber race must never demote an active foregrounded UI.
         RecordingActions fgActions = new RecordingActions();

@@ -278,6 +278,67 @@ public final class MultiDeviceAllowlistStore {
         return (revoked || matched == null) ? Optional.empty() : Optional.of(matched);
     }
 
+    public synchronized List<PairedDevice> findAllActiveBySpkiConstantTime(String candidateSpkiHex) {
+        if (candidateSpkiHex == null || candidateSpkiHex.isBlank()) {
+            return List.of();
+        }
+        boolean anyRevoked = false;
+        List<PairedDevice> matches = new ArrayList<>();
+        for (PairedDevice d : devicesById.values()) {
+            boolean spkiEq =
+                    LockHashEngine.constantTimeEqualsHex(candidateSpkiHex, d.clientSpkiSha256Hex());
+            if (spkiEq) {
+                if (d.revoked()) {
+                    anyRevoked = true;
+                } else {
+                    matches.add(d);
+                }
+            }
+        }
+        return (anyRevoked || matches.isEmpty()) ? List.of() : Collections.unmodifiableList(matches);
+    }
+
+    public synchronized Optional<PairedDevice> findActiveBySpkiAndSealHashConstantTime(
+            String candidateSpkiHex, String candidateSealHashHex) {
+        if (candidateSpkiHex == null
+                || candidateSpkiHex.isBlank()
+                || candidateSealHashHex == null
+                || candidateSealHashHex.isBlank()) {
+            return Optional.empty();
+        }
+        List<PairedDevice> candidates = findAllActiveBySpkiConstantTime(candidateSpkiHex);
+        PairedDevice matched = null;
+        for (PairedDevice d : candidates) {
+            if (!d.deviceSealHashHex().isEmpty()
+                    && LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, d.deviceSealHashHex())
+                    && matched == null) {
+                matched = d;
+            }
+        }
+        return Optional.ofNullable(matched);
+    }
+
+    public synchronized Optional<PairedDevice> findActiveBySpkiAndRawSealConstantTime(
+            String candidateSpkiHex, String saltHex, String rawSeal, int pbkdf2Iterations) {
+        if (candidateSpkiHex == null
+                || candidateSpkiHex.isBlank()
+                || rawSeal == null
+                || rawSeal.isBlank()) {
+            return Optional.empty();
+        }
+        List<PairedDevice> candidates = findAllActiveBySpkiConstantTime(candidateSpkiHex);
+        PairedDevice matched = null;
+        for (PairedDevice d : candidates) {
+            if (!d.deviceSealHashHex().isEmpty()
+                    && LockHashEngine.matchesAnyConstantTime(
+                            saltHex, rawSeal, d.deviceSealHashHex(), pbkdf2Iterations)
+                    && matched == null) {
+                matched = d;
+            }
+        }
+        return Optional.ofNullable(matched);
+    }
+
     public synchronized boolean matchesAnyActiveSpkiConstantTime(String candidateSpkiHex) {
         return findActiveBySpkiConstantTime(candidateSpkiHex).isPresent();
     }

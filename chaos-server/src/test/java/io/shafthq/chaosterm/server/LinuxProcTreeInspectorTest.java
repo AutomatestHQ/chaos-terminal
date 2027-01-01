@@ -176,6 +176,21 @@ public final class LinuxProcTreeInspectorTest {
             var classified = LinuxProcTreeInspector.classifyArgv(daemon, List.of("/usr/bin/" + daemon));
             Assertions.assertThat(classified.persistentSidecar()).as("%s", "Persistent daemon " + daemon + " must be excluded as sidecar").isTrue();
         }
+        // R1 regression: sidecars installed inside agent directories must NOT be misclassified as spawned subagents.
+        var agyLs = LinuxProcTreeInspector.classifyArgv(
+                "language_server", List.of("/opt/antigravity/bin/language_server_linux_x64"));
+        Assertions.assertThat(agyLs.persistentSidecar()).isTrue();
+        Assertions.assertThat(agyLs.agentKind()).isEqualTo(AgentKind.NONE);
+
+        var claudeMcp = LinuxProcTreeInspector.classifyArgv(
+                "node", List.of("node", "/usr/lib/claude-code/mcp.js"));
+        Assertions.assertThat(claudeMcp.persistentSidecar()).isTrue();
+        Assertions.assertThat(claudeMcp.agentKind()).isEqualTo(AgentKind.NONE);
+
+        var toolMcp = LinuxProcTreeInspector.classifyArgv(
+                "python3", List.of("python3", "/home/user/.antigravity/harness/tool.py", "mcp"));
+        Assertions.assertThat(toolMcp.persistentSidecar()).isTrue();
+        Assertions.assertThat(toolMcp.agentKind()).isEqualTo(AgentKind.NONE);
 
         Path fakeProc = Files.createTempDirectory("chaosterm-sidecar-hysteresis-");
         try {

@@ -91,7 +91,7 @@ final class TerminalAgentPatterns {
     static final Pattern REMOTE_AGENT_CHROME_PATTERN = Pattern.compile(
             "(?i)(\\bClaude\\s+Code\\b|\\bOpenAI\\s+Codex\\b|\\bCodex\\s+CLI\\b|\\bAntigravity\\b|"
                     + "\\bCLI\\s+Agent\\b|\\bGrok\\s+(?:CLI|Build)\\b|\\bGitHub\\s+Copilot\\b|"
-                    + "\\bOpenCode\\b|\\bCrush\\b|\\bCursor\\s+Agent\\b|\\bOrchestrator\\s*[·•|]\\s*Agent\\b|"
+                    + "\\bOpenCode\\b|\\bCrush\\b|\\bCursor\\s+Agent\\b|\\bGrok\\s+Bot\\b|\\bOpenBot\\b|\\bOrchestrator\\s*[·•|]\\s*Agent\\b|"
                     + "\\b(?:esc|ctrl\\s*[+\\-]\\s*c)\\s+to\\s+(?:interrupt|cancel)\\b|"
                     + "\\?\\s+for\\s+shortcuts\\b|(?:^|\\s)/(?:model|tasks)\\b|"
                     + "\\b[0-9]{1,3}%\\s+context\\s+left\\b|"
@@ -144,6 +144,14 @@ final class TerminalAgentPatterns {
             "(?i)(?:\\bCursor\\s+Agent\\b|\\bcursor-agent\\b)");
     static final Pattern CURSOR_TITLE_PATTERN = Pattern.compile(
             "(?i)(?:^\\s*cursor(?:-agent)?\\s*$|\\bcursor\\s+agent\\b)");
+    static final Pattern GROK_BOT_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bGrok\\s+Bot\\b|\\bgrok-bot\\b)");
+    static final Pattern GROK_BOT_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*grok-bot\\s*$|\\bgrok\\s+bot\\b)");
+    static final Pattern OPENBOT_VIEWPORT_CHROME_PATTERN = Pattern.compile(
+            "(?i)(?:\\bOpenBot\\b|@copilotkit/openbot\\b)");
+    static final Pattern OPENBOT_TITLE_PATTERN = Pattern.compile(
+            "(?i)(?:^\\s*openbot\\s*$|\\bopenbot\\b)");
 
     static final Pattern OSC_NEEDS_INPUT_PATTERN = Pattern.compile(
             "(?i)\\b(allow|approve|approval|permission|confirm|input|waiting|proceed|"

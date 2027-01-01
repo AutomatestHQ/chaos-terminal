@@ -78,6 +78,8 @@ public final class TerminalAgentStateDetector {
         OPENCODE("opencode"),
         CRUSH("crush"),
         CURSOR("cursor"),
+        GROK_BOT("grok-bot"),
+        OPENBOT("openbot"),
         OTHER_AGENT("other");
 
         private final String wireName;
@@ -104,6 +106,9 @@ public final class TerminalAgentStateDetector {
             if (norm.startsWith("@openai/codex")) {
                 return CODEX;
             }
+            if (norm.startsWith("@copilotkit/openbot")) {
+                return OPENBOT;
+            }
             return switch (norm) {
                 case "agy", "agy-cli", "antigravity", "antigravity-cli" -> AGY;
                 case "claude", "claude-code" -> CLAUDE;
@@ -114,6 +119,8 @@ public final class TerminalAgentStateDetector {
                 case "opencode", "opencode-ai" -> OPENCODE;
                 case "crush" -> CRUSH;
                 case "cursor", "cursor-agent" -> CURSOR;
+                case "grok-bot", "grok_bot" -> GROK_BOT;
+                case "openbot", "open-bot" -> OPENBOT;
                 case "other", "other_agent" -> OTHER_AGENT;
                 default -> NONE;
             };
@@ -850,8 +857,26 @@ public final class TerminalAgentStateDetector {
         boolean isRemoteHopFg = fgCommLower.equals("ssh")
                 || fgCommLower.equals("mosh-client")
                 || fgCommLower.equals("autossh");
+        boolean isAgentWrapperRuntimeFg =
+                fgCommLower.equals("node")
+                        || fgCommLower.equals("nodejs")
+                        || fgCommLower.equals("bun")
+                        || fgCommLower.equals("deno")
+                        || fgCommLower.equals("electron")
+                        || fgCommLower.equals("tsx")
+                        || fgCommLower.equals("ts-node")
+                        || fgCommLower.equals("npx")
+                        || fgCommLower.equals("mainthread")
+                        || fgCommLower.equals("gh");
+        boolean isLiveWrappedAgentTuiFg =
+                effectiveAgent != AgentKind.NONE
+                        && isAgentWrapperRuntimeFg
+                        && hasLiveAgentBottomChrome(nonEmptyLines);
         boolean localShellFgJobWithoutLiveAgent =
-                proc.agentKind() == AgentKind.NONE && fgJobOwnsTty && !isRemoteHopFg;
+                proc.agentKind() == AgentKind.NONE
+                        && fgJobOwnsTty
+                        && !isRemoteHopFg
+                        && !isLiveWrappedAgentTuiFg;
 
         boolean hasActiveTasksOrSubagentsForOscGate =
                 proc.activeToolChildCount() > 0
@@ -918,8 +943,8 @@ public final class TerminalAgentStateDetector {
             }
         }
 
-        // F3: Expire crashed-subagent hook lock after ~60s of complete silence at a clean idle prompt
-        if (hookHasActiveSubagents
+        // F3: Expire stale subagent or missing-Stop-hook lock after ~60s of silence at a clean idle prompt
+        if ((hookHasActiveSubagents || hookSaysWorking)
                 && proc.activeToolChildCount() == 0
                 && !w2.hardWorkingChrome
                 && !w2.softEscToCancel
@@ -932,8 +957,7 @@ public final class TerminalAgentStateDetector {
                     Math.max(lastOutputMillis, lastUserInputMillis));
             if ((nowMillis - lastSubagentActivityMs) >= HOOK_STALE_SUBAGENT_IDLE_OVERRIDE_MS) {
                 hookHasActiveSubagents = false;
-                hookSaysWorking = isHookWorking(activeHook.state())
-                        && (nowMillis - activeHook.timestampMs()) < HOOK_STALE_SUBAGENT_IDLE_OVERRIDE_MS;
+                hookSaysWorking = false;
                 refreshSubagentState(nonEmptyLines, 0);
             }
         }
@@ -1225,6 +1249,7 @@ public final class TerminalAgentStateDetector {
                                                 && lastNonEchoOutputInTurnAtMs > explicitWorkEndedAtMs));
                 boolean isBootstrappedIdleSidecar = bootstrapped && !hasObservedLiveActivitySinceBootstrap;
                 long requiredAgentSettleMs = (persistentPromptObservedDuringTurn
+                        && (explicitWorkEndedAtMs < 0L || turnLastExplicitWorkWasProc)
                         && !substantiveOutputAfterExplicitWork
                         && !isBootstrappedIdleSidecar)
                         ? AGENT_PERSISTENT_PROMPT_THINK_SETTLE_MS
@@ -3198,13 +3223,17 @@ public final class TerminalAgentStateDetector {
         if (effectiveAgent == AgentKind.OPENCODE) return "opencode";
         if (effectiveAgent == AgentKind.CRUSH) return "crush";
         if (effectiveAgent == AgentKind.CURSOR) return "cursor";
+        if (effectiveAgent == AgentKind.GROK_BOT) return "grok-bot";
+        if (effectiveAgent == AgentKind.OPENBOT) return "openbot";
         if (effectiveAgent == AgentKind.OTHER_AGENT) {
             if (latestTitle != null) {
                 String low = latestTitle.toLowerCase(Locale.ROOT);
                 if (low.contains("antigravity")) return "agy";
                 if (low.contains("claude")) return "claude";
                 if (low.contains("codex")) return "codex";
+                if (low.contains("grok-bot") || low.contains("grok bot")) return "grok-bot";
                 if (low.contains("grok")) return "grok";
+                if (low.contains("openbot")) return "openbot";
                 if (low.contains("copilot")) return "copilot";
                 if (low.contains("opencode")) return "opencode";
                 if (low.contains("cursor")) return "cursor";
@@ -3320,5 +3349,31 @@ public final class TerminalAgentStateDetector {
             }
         }
         return count;
+    }
+
+    private static boolean hasLiveAgentBottomChrome(List<String> nonEmptyLines) {
+        if (nonEmptyLines == null || nonEmptyLines.isEmpty()) {
+            return false;
+        }
+        int start = Math.max(0, nonEmptyLines.size() - 4);
+        for (int i = nonEmptyLines.size() - 1; i >= start; i--) {
+            String line = nonEmptyLines.get(i);
+            if (line == null || line.isEmpty()) {
+                continue;
+            }
+            String low = line.toLowerCase(Locale.ROOT);
+            if (low.contains("? for shortcuts")
+                    || low.contains("% context left")
+                    || low.contains("shift+tab")
+                    || low.contains("ctrl+o to expand")
+                    || low.contains("ctrl+\\:dashboard")
+                    || low.contains("bypass permissions")
+                    || AGY_VIEWPORT_CHROME_PATTERN.matcher(line).find()
+                    || CLI_AGENT_MODE_BADGE_PATTERN.matcher(line).find()
+                    || OPENCODE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) {
+                return true;
+            }
+        }
+        return false;
     }
 }
