@@ -579,6 +579,7 @@ public final class OidcPkceAuthManager {
                                 "signed_out",
                                 "Session changed during token refresh; interactive sign-in required");
                     }
+                    authEpoch++;
                     saveSession(refreshed);
                 }
                 return refreshed;

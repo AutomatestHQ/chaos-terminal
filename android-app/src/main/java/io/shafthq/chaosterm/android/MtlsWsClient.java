@@ -2505,7 +2505,6 @@ public final class MtlsWsClient implements AutoCloseable {
             final ActiveTransport establishedTransport;
             synchronized (this) {
                 if (!isCurrentGeneration(gen)) {
-                    closeSocketQuietlyLocal(socket);
                     return;
                 }
                 socket.setSoTimeout(effectiveReadTimeoutMs());
@@ -2628,7 +2627,7 @@ public final class MtlsWsClient implements AutoCloseable {
             }
             return;
         } finally {
-            closeSocketQuietlyLocal(socket);
+            offloadBlockingSocketClose(socketCloseExecutor, socket, null);
             synchronized (this) {
                 if (gen == connectionGeneration.get()) {
                     this.handshakeInFlight = false;

@@ -350,6 +350,18 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                     && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                             || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
                 wsClient.setTransportNetworkAvailable(true);
+                if (isAuthAndIntegrityReady()
+                        && (policy.isActivityForegrounded()
+                                || policy.isFgsRunning()
+                                || policy.isBootRestoreEligible())
+                        && !wsClient.isAuthenticated()
+                        && !wsClient.isHandshakeInFlight()) {
+                    long incomingHandle = extractNetworkHandleSafe(network);
+                    if (incomingHandle != 0L) {
+                        this.lastConnectAttemptNetworkHandle = incomingHandle;
+                    }
+                    wsClient.reconnectNow();
+                }
             }
         } catch (RuntimeException ignored) {
         }
