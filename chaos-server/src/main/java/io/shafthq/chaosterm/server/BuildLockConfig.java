@@ -719,14 +719,27 @@ public final class BuildLockConfig {
         if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
             return false;
         }
-        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
-                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        java.util.List<MultiDeviceAllowlistStore.PairedDevice> peerEntries =
+                deviceAllowlist.findAllActiveBySpkiConstantTime(peerLeafSpkiHex);
         boolean isScalarPeer =
                 LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
-        if (peerEntry.isPresent()) {
-            String expectedSeal = peerEntry.get().deviceSealHashHex();
-            if (!expectedSeal.isEmpty()) {
-                return LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, expectedSeal);
+        if (!peerEntries.isEmpty()) {
+            boolean anyExplicitSeal = false;
+            boolean explicitMatched = false;
+            for (MultiDeviceAllowlistStore.PairedDevice entry : peerEntries) {
+                String expectedSeal = entry.deviceSealHashHex();
+                if (!expectedSeal.isEmpty()) {
+                    anyExplicitSeal = true;
+                    if (LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, expectedSeal)) {
+                        explicitMatched = true;
+                    }
+                }
+            }
+            if (anyExplicitSeal) {
+                return explicitMatched
+                        || (isScalarPeer
+                                && LockHashEngine.constantTimeEqualsAnyHex(
+                                        candidateSealHashHex, allowedPhoneDeviceHash));
             }
             return isScalarPeer
                     && LockHashEngine.constantTimeEqualsAnyHex(candidateSealHashHex, allowedPhoneDeviceHash);
@@ -748,15 +761,28 @@ public final class BuildLockConfig {
         if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
             return false;
         }
-        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
-                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        java.util.List<MultiDeviceAllowlistStore.PairedDevice> peerEntries =
+                deviceAllowlist.findAllActiveBySpkiConstantTime(peerLeafSpkiHex);
         boolean isScalarPeer =
                 LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
-        if (peerEntry.isPresent()) {
-            String expectedSeal = peerEntry.get().deviceSealHashHex();
-            if (!expectedSeal.isEmpty()) {
-                return LockHashEngine.matchesAnyConstantTime(
-                        installationSaltHex, rawSeal, expectedSeal, pbkdf2Iterations);
+        if (!peerEntries.isEmpty()) {
+            boolean anyExplicitSeal = false;
+            boolean explicitMatched = false;
+            for (MultiDeviceAllowlistStore.PairedDevice entry : peerEntries) {
+                String expectedSeal = entry.deviceSealHashHex();
+                if (!expectedSeal.isEmpty()) {
+                    anyExplicitSeal = true;
+                    if (LockHashEngine.matchesAnyConstantTime(
+                            installationSaltHex, rawSeal, expectedSeal, pbkdf2Iterations)) {
+                        explicitMatched = true;
+                    }
+                }
+            }
+            if (anyExplicitSeal) {
+                return explicitMatched
+                        || (isScalarPeer
+                                && LockHashEngine.matchesAnyConstantTime(
+                                        installationSaltHex, rawSeal, allowedPhoneDeviceHash, pbkdf2Iterations));
             }
             return isScalarPeer
                     && LockHashEngine.matchesAnyConstantTime(

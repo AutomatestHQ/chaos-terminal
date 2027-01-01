@@ -238,6 +238,14 @@ public final class AndroidFleetHostBridge {
             Map<String, FleetMeshPeerHandoffFrame> meshPeers,
             Collection<MultiDeviceAllowlistStore.PairedDevice> allowlistedDevices,
             Map<String, NormalizedFleetHostDescriptor> normalizedDescriptors) {
+        return buildFleetHostPeers(meshPeers, allowlistedDevices, normalizedDescriptors, Collections.emptySet());
+    }
+
+    public List<PeerHost> buildFleetHostPeers(
+            Map<String, FleetMeshPeerHandoffFrame> meshPeers,
+            Collection<MultiDeviceAllowlistStore.PairedDevice> allowlistedDevices,
+            Map<String, NormalizedFleetHostDescriptor> normalizedDescriptors,
+            Set<String> livePairedDeviceIds) {
         Map<String, PeerHost> merged = new HashMap<>();
         Set<String> liveSpkis = new HashSet<>();
         long nowEpochMs = System.currentTimeMillis();
@@ -369,6 +377,14 @@ public final class AndroidFleetHostBridge {
         }
 
         if (allowlistedDevices != null) {
+            Map<String, Integer> activeSpkiCounts = new HashMap<>();
+            for (MultiDeviceAllowlistStore.PairedDevice d : allowlistedDevices) {
+                if (d != null && !d.revoked() && d.clientSpkiSha256Hex() != null) {
+                    String k = d.clientSpkiSha256Hex().toLowerCase(Locale.ROOT);
+                    activeSpkiCounts.put(k, activeSpkiCounts.getOrDefault(k, 0) + 1);
+                }
+            }
+            Set<String> liveIds = (livePairedDeviceIds == null) ? Collections.emptySet() : livePairedDeviceIds;
             for (MultiDeviceAllowlistStore.PairedDevice paired : allowlistedDevices) {
                 if (paired == null || paired.revoked()) {
                     continue;
@@ -378,31 +394,39 @@ public final class AndroidFleetHostBridge {
                     continue;
                 }
                 String spkiLower = spki.toLowerCase(Locale.ROOT);
-                if (liveSpkis.contains(spkiLower)) {
+                boolean sharedSpki = activeSpkiCounts.getOrDefault(spkiLower, 0) > 1;
+                boolean isOnlineById = liveIds.contains(paired.deviceId());
+                if (!isOnlineById && !sharedSpki && liveSpkis.contains(spkiLower)) {
                     continue;
                 }
-                String peerId = deriveZeroPiiPairedPeerId(paired);
+                String peerId = deriveZeroPiiPairedPeerId(paired, sharedSpki);
                 if (merged.containsKey(peerId)) {
                     continue;
                 }
                 long fallbackLastSeen = paired.addedAtEpochMs() > 0L ? paired.addedAtEpochMs() : 0L;
-                long lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, fallbackLastSeen);
+                long lastSeenMs;
+                if (isOnlineById) {
+                    recordPeerLastSeen(peerId, nowEpochMs);
+                    lastSeenMs = nowEpochMs;
+                } else {
+                    lastSeenMs = lastSeenEpochMsByPeerId.getOrDefault(peerId, fallbackLastSeen);
+                }
                 String normalizedOs = FleetHostPeerContract.normalizeOsFamily(paired.osFamily());
                 HostKind pairedKind = FleetHostPeerContract.OS_ANDROID.equals(normalizedOs)
                         ? HostKind.ANDROID_FLEET_PEER
                         : HostKind.WORKSTATION;
-                PeerHost offlinePeer = new PeerHost(
+                PeerHost pairedPeer = new PeerHost(
                         peerId,
                         paired.label(),
                         normalizedOs,
                         pairedKind,
-                        TransportState.OFFLINE,
-                        false,
+                        isOnlineById ? TransportState.LAN_MTLS_DIRECT : TransportState.OFFLINE,
+                        isOnlineById,
                         false,
                         0,
                         0L,
                         lastSeenMs);
-                merged.put(offlinePeer.peerId(), offlinePeer);
+                merged.put(pairedPeer.peerId(), pairedPeer);
             }
         }
 
@@ -771,7 +795,8 @@ public final class AndroidFleetHostBridge {
         return trimmed;
     }
 
-    private static String deriveZeroPiiPairedPeerId(MultiDeviceAllowlistStore.PairedDevice paired) {
+    private static String deriveZeroPiiPairedPeerId(
+            MultiDeviceAllowlistStore.PairedDevice paired, boolean sharedSpki) {
         String spki = paired.clientSpkiSha256Hex();
         if (spki == null || spki.length() < 12) {
             return "paired-unknown";
@@ -782,7 +807,27 @@ public final class AndroidFleetHostBridge {
                 && FleetHostPeerContract.isValidPeerId(rawId)) {
             return rawId;
         }
+        if (sharedSpki && !rawId.isEmpty()) {
+            String disambiguator = sha256HexLower(spki.toLowerCase(Locale.ROOT) + "|" + rawId)
+                    .substring(0, 8);
+            return "paired-" + spkiPrefix + "-" + disambiguator;
+        }
         return "paired-" + spkiPrefix;
+    }
+
+    private static String sha256HexLower(String input) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     private static TransportState mapTransport(FleetMeshPeerHandoffFrame.LinkTransport transport) {

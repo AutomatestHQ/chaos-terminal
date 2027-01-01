@@ -1874,6 +1874,23 @@ public final class ChaosDaemonMain {
                                 lastBeaconStatus.get());
                     });
 
+            if (serverIdentity != null && serverIdentity.spkiSha256Hex() != null && !serverIdentity.spkiSha256Hex().isBlank()) {
+                String rawNick = System.getenv("CHAOSTERM_WORKSTATION_NICKNAME");
+                String wsNick = io.shafthq.chaosterm.core.FleetHostPeerContract.sanitizeDisplayName(
+                        (rawNick == null || rawNick.isBlank()) ? "workstation" : rawNick.trim(), "workstation");
+                String wsOs = io.shafthq.chaosterm.core.FleetHostPeerContract.normalizeOsFamily(
+                        System.getProperty("os.name", "linux"));
+                wsServer.registerLocalWorkstationDescriptor(
+                        new io.shafthq.chaosterm.core.FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                                wsNick,
+                                wsOs,
+                                serverIdentity.spkiSha256Hex(),
+                                daemonVersion,
+                                io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind.WORKSTATION,
+                                io.shafthq.chaosterm.core.FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                                true,
+                                System.currentTimeMillis()));
+            }
             wsServer.start();
             out.println("[chaos-terminal] Direct mTLS 1.3 listener active on " + effectiveBindHost + ":"
                     + wsServer.boundPort()

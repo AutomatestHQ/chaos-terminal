@@ -319,6 +319,7 @@ public final class MtlsWsClient implements AutoCloseable {
             s -> !s.isDesktopSharedSession() || s.isMobilePtySynced();
 
     private boolean handshakeInFlight = false;
+    private final AtomicBoolean transportNetworkAvailable = new AtomicBoolean(true);
     private volatile boolean quietWatchMode = false;
     private volatile boolean localDesiredAllowSudo = false;
     private volatile Boolean hostSudoSupported = null;
@@ -501,6 +502,33 @@ public final class MtlsWsClient implements AutoCloseable {
         return activeHostProfile;
     }
 
+    static boolean isSameActiveEndpointTuple(
+            ServerProfileStore.HostProfile a, ServerProfileStore.HostProfile b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        return java.util.Objects.equals(a.profileId(), b.profileId())
+                && java.util.Objects.equals(a.lanHost(), b.lanHost())
+                && a.lanPort() == b.lanPort()
+                && java.util.Objects.equals(a.internetEndpoint(), b.internetEndpoint())
+                && java.util.Objects.equals(a.serverSpkiSha256Hex(), b.serverSpkiSha256Hex())
+                && java.util.Objects.equals(a.nextServerSpkiSha256Hex(), b.nextServerSpkiSha256Hex());
+    }
+
+    public void setTransportNetworkAvailable(boolean available) {
+        boolean prev = transportNetworkAvailable.getAndSet(available);
+        if (!available && prev) {
+            cancelScheduledReconnect();
+        }
+    }
+
+    public boolean isTransportNetworkAvailable() {
+        return transportNetworkAvailable.get();
+    }
+
     public void switchTargetHostProfile(ServerProfileStore.HostProfile profile) {
         if (profile != null && profile.ephemeralFleetPeer()) {
             // Ephemeral Android peer sessions route over the active workstation mTLS tunnel;
@@ -513,6 +541,8 @@ public final class MtlsWsClient implements AutoCloseable {
                 && profile.internetEndpoint().isEmpty()) {
             return;
         }
+        ServerProfileStore.HostProfile previous = this.activeHostProfile;
+        boolean sameTuple = isSameActiveEndpointTuple(previous, profile);
         this.activeHostProfile = profile;
         if (profile != null) {
             if (!profile.lanHost().isEmpty()) {
@@ -520,9 +550,11 @@ public final class MtlsWsClient implements AutoCloseable {
             }
             deviceGuard.saveInternetWssEndpoint(profile.internetEndpoint());
         }
+        if (sameTuple && (authenticated.get() || isHandshakeInFlight())) {
+            return;
+        }
         if (desiredConnected.get()) {
-            disconnect();
-            connect();
+            reconnectNow();
         }
     }
 
@@ -3723,6 +3755,14 @@ public final class MtlsWsClient implements AutoCloseable {
         if (!desiredConnected.get()) {
             return;
         }
+        cancelScheduledReconnect();
+        if (!transportNetworkAvailable.get()) {
+            mainHandler.post(
+                    () ->
+                            listener.onOfflineReconnecting(
+                                    1, 0L, reason + " (awaiting validated network)"));
+            return;
+        }
         transportRetry.onDrop();
         reconnectAttempt = Math.max(1, transportRetry.attempts());
         int shift = Math.min(reconnectAttempt - 1, 3);
@@ -3732,7 +3772,6 @@ public final class MtlsWsClient implements AutoCloseable {
         final int attemptNum = reconnectAttempt;
 
         mainHandler.post(() -> listener.onOfflineReconnecting(attemptNum, totalDelayMs, reason));
-        cancelScheduledReconnect();
         if (!scheduler.isShutdown()) {
             try {
                 reconnectFuture =
@@ -3932,6 +3971,33 @@ public final class MtlsWsClient implements AutoCloseable {
         }
     }
 
+    static void offloadBlockingSocketClose(
+            ExecutorService closeExecutor, Socket primary, Socket secondary) {
+        if (primary == null && secondary == null) {
+            return;
+        }
+        Runnable closeTask =
+                () -> {
+                    if (primary != null) {
+                        closeSocketQuietlyLocal(primary);
+                    }
+                    if (secondary != null && secondary != primary) {
+                        closeSocketQuietlyLocal(secondary);
+                    }
+                };
+        if (closeExecutor != null && !closeExecutor.isShutdown()) {
+            try {
+                closeExecutor.execute(closeTask);
+                return;
+            } catch (RejectedExecutionException ignored) {
+                // Fall through to daemon close thread below.
+            }
+        }
+        Thread fallback = new Thread(closeTask, "chaosterm-socket-close-fallback");
+        fallback.setDaemon(true);
+        fallback.start();
+    }
+
     private void closeActiveSocketQuietly() {
         final ActiveTransport tp;
         final Socket sock;
@@ -3942,42 +4008,10 @@ public final class MtlsWsClient implements AutoCloseable {
             this.activeSocket = null;
         }
         final Socket tpSock = (tp != null) ? tp.socket : null;
-        if (tpSock == null && sock == null) {
-            return;
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            if (!safeExecute(
-                    socketCloseExecutor,
-                    () -> {
-                        if (tpSock != null) {
-                            closeSocketQuietlyLocal(tpSock);
-                        }
-                        if (sock != null && sock != tpSock) {
-                            closeSocketQuietlyLocal(sock);
-                        }
-                    })) {
-                Thread fallback =
-                        new Thread(
-                                () -> {
-                                    if (tpSock != null) {
-                                        closeSocketQuietlyLocal(tpSock);
-                                    }
-                                    if (sock != null && sock != tpSock) {
-                                        closeSocketQuietlyLocal(sock);
-                                    }
-                                },
-                                "chaosterm-socket-close-fallback");
-                fallback.setDaemon(true);
-                fallback.start();
-            }
-            return;
-        }
-        if (tpSock != null) {
-            closeSocketQuietlyLocal(tpSock);
-        }
-        if (sock != null && sock != tpSock) {
-            closeSocketQuietlyLocal(sock);
-        }
+        // CT-CRASH-03: Always offload SSLSocket.close() off the caller thread (even when invoked
+        // from scheduler or synchronized startConnectionAttempt) so TLS close_notify stalls on
+        // half-open mobile/tunnel sockets can never block MtlsWsClient.this monitor and ANR UI.
+        offloadBlockingSocketClose(socketCloseExecutor, tpSock, sock);
     }
 
     private void writeMaskedFrameSync(OutputStream out, int opcode, byte[] payload)

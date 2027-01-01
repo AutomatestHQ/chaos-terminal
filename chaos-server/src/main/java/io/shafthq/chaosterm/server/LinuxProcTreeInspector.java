@@ -70,7 +70,7 @@ public final class LinuxProcTreeInspector {
 
     private static final Pattern SIDECAR_TOKEN_PATH_PATTERN = Pattern.compile(
             "(?i)(?:@modelcontextprotocol/|modelcontextprotocol|"
-                    + "(?:^|[/\\\\._\\-])(mcp|lsp|language-server|langserver)(?:$|[/\\\\._\\-]))");
+                    + "(?:^|[/\\\\._\\-])(mcp|lsp|language[-_]server|langserver)(?:$|[/\\\\._\\-]))");
 
     private static final Pattern DAEMON_OR_HELPER_NAME_PATTERN = Pattern.compile(
             "(?i)(?:^|[/\\\\._\\-])(daemon|helper|watcher|service|broker|proxy|monitor|agentd)(?:$|[/\\\\._\\-])");
@@ -101,6 +101,10 @@ public final class LinuxProcTreeInspector {
             "(?i)(?:^|[/\\\\])(crush)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)");
     private static final Pattern CURSOR_PATH_SEGMENT = Pattern.compile(
             "(?i)(?:(?:^|[/\\\\])(cursor-agent)(?:[/\\\\]|$|\\.(?:js|mjs|cjs)$)|[/\\\\]\\.cursor[/\\\\](?:bin[/\\\\])?agent(?:$|[/\\\\]))");
+    private static final Pattern GROK_BOT_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:^|[/\\\\])(grok-bot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs|py)$)");
+    private static final Pattern OPENBOT_PATH_SEGMENT = Pattern.compile(
+            "(?i)(?:@copilotkit/openbot|(?:^|[/\\\\])(openbot)(?:[/\\\\]|$|\\.(?:js|mjs|cjs|py)$))");
 
     private static final Pattern CODEX_BINARY_BASENAME = Pattern.compile(
             "(?i)^codex(?:-(?:cli|(?:[a-z0-9_]+-)*linux(?:-[a-z0-9_]+)*))?$");
@@ -562,6 +566,17 @@ public final class LinuxProcTreeInspector {
                     }
                     if (isSidecarScriptOrPackageToken(tok, tokBaseLow)) {
                         directSidecar = true;
+                    } else if ("tool".equals(tokBaseLow)) {
+                        for (int subIdx = idx; subIdx < argv.size(); subIdx++) {
+                            String subTok = argv.get(subIdx);
+                            if (subTok == null || subTok.isBlank() || subTok.startsWith("-")) {
+                                continue;
+                            }
+                            if ("mcp".equalsIgnoreCase(subTok.trim())) {
+                                directSidecar = true;
+                            }
+                            break;
+                        }
                     }
                     break;
                 }
@@ -599,8 +614,14 @@ public final class LinuxProcTreeInspector {
                 if (commLow.equals("cli-agent")) {
                     return new ClassifiedCommand(AgentKind.CLI_AGENT, "cli-agent", false, false);
                 }
+                if (commLow.equals("grok-bot") || isExactOrDelimitedComm(commLow, "grok-bot")) {
+                    return new ClassifiedCommand(AgentKind.GROK_BOT, "grok-bot", false, false);
+                }
                 if (commLow.equals("grok") || commLow.equals("grok-cli") || commLow.equals("grok-build")) {
                     return new ClassifiedCommand(AgentKind.GROK, "grok", false, false);
+                }
+                if (isExactOrDelimitedComm(commLow, "openbot")) {
+                    return new ClassifiedCommand(AgentKind.OPENBOT, "openbot", false, false);
                 }
             }
             String resolvedName = effectiveRunnerLow;
@@ -610,6 +631,18 @@ public final class LinuxProcTreeInspector {
             return new ClassifiedCommand(AgentKind.NONE, resolvedName, false, directSidecar);
         }
 
+        if ("gh".equals(base0Low) && argv != null) {
+            for (int ghIdx = 1; ghIdx < argv.size(); ghIdx++) {
+                String ghArg = argv.get(ghIdx);
+                if (ghArg == null || ghArg.isBlank() || ghArg.startsWith("-")) {
+                    continue;
+                }
+                if ("copilot".equalsIgnoreCase(ghArg.trim())) {
+                    return new ClassifiedCommand(AgentKind.COPILOT, "copilot", false, false);
+                }
+                break;
+            }
+        }
         String norm = base0Low.isEmpty() ? "shell" : base0Low;
         return new ClassifiedCommand(AgentKind.NONE, norm, false, directSidecar);
     }
@@ -654,6 +687,14 @@ public final class LinuxProcTreeInspector {
         if ("cursor-agent".equals(cleanBase)
                 || (fullToken != null && CURSOR_PATH_SEGMENT.matcher(fullToken).find())) {
             return new AgentMatch(AgentKind.CURSOR, "cursor");
+        }
+        if ("grok-bot".equals(cleanBase)
+                || (fullToken != null && GROK_BOT_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.GROK_BOT, "grok-bot");
+        }
+        if ("openbot".equals(cleanBase)
+                || (fullToken != null && OPENBOT_PATH_SEGMENT.matcher(fullToken).find())) {
+            return new AgentMatch(AgentKind.OPENBOT, "openbot");
         }
         if (OTHER_AGENT_BINS.contains(cleanBase)) {
             return new AgentMatch(AgentKind.OTHER_AGENT, cleanBase);

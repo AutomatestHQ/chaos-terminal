@@ -379,4 +379,51 @@ public final class MultiDeviceAllowlistStoreTest {
             }
         }
     }
+
+    @org.testng.annotations.Test
+    public void testSharedSpkiMultiDeviceSealResolutionAndFleetPeerVisibility() throws Exception {
+        Path tmp = Files.createTempDirectory("ct-shared-spki-");
+        try {
+            MultiDeviceAllowlistStore store = MultiDeviceAllowlistStore.loadIfPresent(tmp.resolve("devices.json"));
+            String sharedSpki = "a".repeat(64);
+            String sealAlpha = "b".repeat(64);
+            String sealBeta = "c".repeat(64);
+            store.addOrUpdate(new MultiDeviceAllowlistStore.PairedDevice(
+                    "mobile-alpha", "Mobile Alpha", "android", sharedSpki, sealAlpha, "", 1_000L, false));
+            store.addOrUpdate(new MultiDeviceAllowlistStore.PairedDevice(
+                    "mobile-beta", "Mobile Beta", "android", sharedSpki, sealBeta, "", 2_000L, false));
+
+            Assertions.assertThat(store.findActiveBySpkiAndSealHashConstantTime(sharedSpki, sealBeta)).isPresent();
+            Assertions.assertThat(store.findActiveBySpkiAndSealHashConstantTime(sharedSpki, sealBeta).get().deviceId())
+                    .isEqualTo("mobile-beta");
+
+            io.shafthq.chaosterm.server.fleet.AndroidFleetHostBridge bridge =
+                    new io.shafthq.chaosterm.server.fleet.AndroidFleetHostBridge(java.util.Collections::emptyList);
+            List<io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost> peers =
+                    bridge.buildFleetHostPeers(
+                            java.util.Collections.emptyMap(),
+                            store.listActive(),
+                            java.util.Collections.emptyMap(),
+                            java.util.Set.of("mobile-alpha"));
+            Assertions.assertThat(peers.size()).isEqualTo(2);
+            Assertions.assertThat(peers.stream()
+                            .map(io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost::peerId)
+                            .distinct()
+                            .count())
+                    .isEqualTo(2L);
+            for (io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost p : peers) {
+                Assertions.assertThat(io.shafthq.chaosterm.core.FleetHostPeerContract.isValidPeerId(p.peerId()))
+                        .isTrue();
+            }
+            long onlineCount = peers.stream().filter(io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost::online).count();
+            Assertions.assertThat(onlineCount).isEqualTo(1L);
+            Assertions.assertThat(peers.stream()
+                            .filter(io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost::online)
+                            .map(io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost::displayName)
+                            .toList())
+                    .containsExactly("Mobile Alpha");
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
 }

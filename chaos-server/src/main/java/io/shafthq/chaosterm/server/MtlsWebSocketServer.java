@@ -550,11 +550,14 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             openSockets.remove(rawSocket);
             if (clientConn != null) {
-                authenticatedClients.remove(clientConn);
+                boolean wasAuthenticated = authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
                 filePasteStore.abortClientTransfers(clientConn.pasteConnectionOwnerId());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
+                if (wasAuthenticated && !clientConn.authenticatedPairedDeviceId().isEmpty()) {
+                    broadcastFleetHostsSnapshotExcluding(clientConn);
+                }
             }
             closeQuietly(rawSocket);
         }
@@ -707,11 +710,14 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             }
             openSockets.remove(sslSocket);
             if (clientConn != null) {
-                authenticatedClients.remove(clientConn);
+                boolean wasAuthenticated = authenticatedClients.remove(clientConn);
                 clientConn.releaseActiveMobileSizeIfNeeded();
                 filePasteStore.abortClientTransfers(clientConn.pasteConnectionOwnerId());
                 ptyManager.unsubscribeAll(clientConn.outputListener);
                 clientConn.shutdownWriter();
+                if (wasAuthenticated && !clientConn.authenticatedPairedDeviceId().isEmpty()) {
+                    broadcastFleetHostsSnapshotExcluding(clientConn);
+                }
             }
             closeQuietly(sslSocket);
         }
@@ -831,6 +837,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         clientConn.startWriterThread();
 
         authenticatedClients.add(clientConn);
+        if (!clientConn.authenticatedPairedDeviceId().isEmpty()) {
+            broadcastFleetHostsSnapshotExcluding(clientConn);
+        }
         List<SessionSummary> postAddSessions = ptyManager.listSessions(false);
         boolean anyMissed = false;
         for (SessionSummary summary : postAddSessions) {
@@ -962,13 +971,29 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         boolean deviceMatched;
         boolean hasDeviceSealHash = hello.clientDeviceSealHash() != null && !hello.clientDeviceSealHash().isEmpty();
         boolean hasAndroidIdHash = hello.clientAndroidIdHash() != null && !hello.clientAndroidIdHash().isEmpty();
+        MultiDeviceAllowlistStore allowlistForAuth = config.deviceAllowlist();
+        Optional<MultiDeviceAllowlistStore.PairedDevice> matchedPaired = Optional.empty();
         if (hasDeviceSealHash || hasAndroidIdHash) {
             deviceMatched = (hasDeviceSealHash
                     && config.matchesDeviceSealHashForPeerConstantTime(peerSpkiHex, hello.clientDeviceSealHash()))
                     || (hasAndroidIdHash
                     && config.matchesDeviceSealHashForPeerConstantTime(peerSpkiHex, hello.clientAndroidIdHash()));
+            if (deviceMatched && allowlistForAuth != null) {
+                if (hasDeviceSealHash) {
+                    matchedPaired = allowlistForAuth.findActiveBySpkiAndSealHashConstantTime(
+                            peerSpkiHex, hello.clientDeviceSealHash());
+                }
+                if (matchedPaired.isEmpty() && hasAndroidIdHash) {
+                    matchedPaired = allowlistForAuth.findActiveBySpkiAndSealHashConstantTime(
+                            peerSpkiHex, hello.clientAndroidIdHash());
+                }
+            }
         } else if (!config.lockedBuild()) {
             deviceMatched = config.matchesDeviceSealRawForPeerConstantTime(peerSpkiHex, hello.deviceSeal());
+            if (deviceMatched && allowlistForAuth != null) {
+                matchedPaired = allowlistForAuth.findActiveBySpkiAndRawSealConstantTime(
+                        peerSpkiHex, config.installationSaltHex(), hello.deviceSeal(), config.pbkdf2Iterations());
+            }
         } else {
             deviceMatched = false;
         }
@@ -988,6 +1013,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             clientConn.sendCloseDirect(WS_CLOSE_POLICY_VIOLATION, "OIDC verification failed");
             return false;
         }
+        matchedPaired.ifPresent(d -> clientConn.setAuthenticatedPairedDeviceId(d.deviceId()));
         clientConn.markAuthenticated();
         return true;
     }
@@ -1321,16 +1347,42 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         MultiDeviceAllowlistStore allowlist = config.deviceAllowlist();
         List<MultiDeviceAllowlistStore.PairedDevice> pairedDevices =
                 (allowlist == null) ? List.of() : allowlist.listActive();
+        Set<String> livePairedIds = new HashSet<>();
+        for (ClientConnection c : authenticatedClients) {
+            String did = c.authenticatedPairedDeviceId();
+            if (did != null && !did.isEmpty()) {
+                livePairedIds.add(did);
+            }
+        }
         return androidFleetHostBridge.buildFleetHostPeers(
-                fleetMeshPeers, pairedDevices, normalizedFleetDescriptors);
+                fleetMeshPeers, pairedDevices, normalizedFleetDescriptors, livePairedIds);
     }
 
     public void broadcastFleetHostsSnapshot() {
+        broadcastFleetHostsSnapshotExcluding(null);
+    }
+
+    private void broadcastFleetHostsSnapshotExcluding(ClientConnection excluded) {
         if (closed.get()) {
             return;
         }
+        boolean hasRecipient = false;
+        for (ClientConnection client : authenticatedClients) {
+            if (client != excluded) {
+                hasRecipient = true;
+                break;
+            }
+        }
+        if (!hasRecipient) {
+            return;
+        }
         String snapshotJson = FleetHostPeerContract.encodeSnapshot(currentFleetHostPeersSnapshot());
-        broadcastToAuthenticated(WsEnvelope.fleetHostsSnapshot(null, snapshotJson));
+        WsEnvelope frame = WsEnvelope.fleetHostsSnapshot(null, snapshotJson);
+        for (ClientConnection client : authenticatedClients) {
+            if (client != excluded) {
+                client.enqueueFrame(frame);
+            }
+        }
     }
 
     private List<SessionSummary> mergedSessionsList(List<SessionSummary> localSessions) {
@@ -1698,6 +1750,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         void setAuthenticatedPeerSpkiHex(String spkiHex) {
             this.authenticatedPeerSpkiHex =
                     (spkiHex == null) ? "" : spkiHex.trim().toLowerCase(java.util.Locale.ROOT);
+        }
+
+        private volatile String authenticatedPairedDeviceId = "";
+
+        void setAuthenticatedPairedDeviceId(String deviceId) {
+            this.authenticatedPairedDeviceId = (deviceId == null) ? "" : deviceId.trim();
+        }
+
+        String authenticatedPairedDeviceId() {
+            return this.authenticatedPairedDeviceId;
         }
 
         String authenticatedPeerSpkiHex() {

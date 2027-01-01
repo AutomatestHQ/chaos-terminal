@@ -46,14 +46,9 @@ public final class TerminalWatchService extends Service {
         TerminalWatchController controller = TerminalWatchController.getInstance(this);
         String action = (intent != null) ? intent.getAction() : null;
 
-        if (TerminalWatchController.ACTION_STOP_WATCHING.equals(action)
-                && controller.pendingFgsStartCount() == 0
-                && peekLiveInstance() == null) {
-            controller.onUserStoppedWatchingFromShade();
-            stopSelf(startId);
-            return Service.START_NOT_STICKY;
-        }
-
+        // CT-CRASH-02: Never invoke stopSelf(startId) before startForeground(...) when AMS may
+        // have delivered an fgRequired startForegroundService token; promote unconditionally first
+        // and tear down immediately below on ACTION_STOP_WATCHING.
         Notification statusNotif = controller.buildWatchStatusNotification();
         try {
             // Mandatory unconditional promotion satisfying Android 12-15 5s FGS contract
@@ -124,6 +119,13 @@ public final class TerminalWatchService extends Service {
 
     private void handleOsForegroundTimeout(int startId) {
         clearLiveInstanceIfMatches(this);
+        try {
+            DiagnosticRetrospectiveStore.recordEvent(
+                    this,
+                    "watch_fgs",
+                    "OS foreground service quota timeout (dataSync); stopping watch service");
+        } catch (RuntimeException ignored) {
+        }
         try {
             TerminalWatchController.getInstance(this).onWatchServiceTimedOutByOs();
         } catch (RuntimeException ignored) {

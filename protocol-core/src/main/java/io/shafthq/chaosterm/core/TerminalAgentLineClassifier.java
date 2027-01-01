@@ -292,6 +292,8 @@ final class TerminalAgentLineClassifier {
             if (OPENCODE_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENCODE;
             if (CRUSH_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CRUSH;
             if (CURSOR_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CURSOR;
+            if (GROK_BOT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.GROK_BOT;
+            if (OPENBOT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.OPENBOT;
             if (CLI_AGENT_TITLE_PATTERN.matcher(latestTitle).find()) return AgentKind.CLI_AGENT;
         }
         if (nonEmptyLines != null && !nonEmptyLines.isEmpty()) {
@@ -306,6 +308,9 @@ final class TerminalAgentLineClassifier {
                 if (OPENCODE_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.OPENCODE;
                 if (CRUSH_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CRUSH;
                 if (CURSOR_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CURSOR;
+                if (CLI_AGENT_MODE_BADGE_PATTERN.matcher(line).find()) return AgentKind.CLI_AGENT;
+                if (GROK_BOT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.GROK_BOT;
+                if (OPENBOT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.OPENBOT;
                 if (CODEX_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CODEX;
                 if (CLI_AGENT_VIEWPORT_CHROME_PATTERN.matcher(line).find()) return AgentKind.CLI_AGENT;
             }

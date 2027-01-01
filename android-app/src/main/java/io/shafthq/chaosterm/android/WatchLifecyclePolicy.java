@@ -461,11 +461,22 @@ final class WatchLifecyclePolicy {
         actions.setQuietWatchMode(true, watchedIds);
         actions.ensureSocketConnected();
 
-        this.fgsRunning = true;
-        actions.startWatchFgsImmediate(watchedIds, workingCount, watchPinned);
+        if (!this.fgsRunning) {
+            this.fgsRunning = true;
+            actions.startWatchFgsImmediate(watchedIds, workingCount, watchPinned);
+        } else {
+            actions.updateWatchFgsStatus(workingCount, watchPinned);
+        }
         if (this.fgsRunning) {
             rescheduleNextTimer(now);
         }
+    }
+
+    void onActivityPaused(
+            boolean authReady,
+            List<String> workingSessionIds,
+            List<String> awaitingInputIds) {
+        onActivityStopped(authReady, workingSessionIds, awaitingInputIds);
     }
 
     static boolean shouldRestoreWatchOnBootOrUpdate(
@@ -500,14 +511,62 @@ final class WatchLifecyclePolicy {
                 pairedAndAuthReady, notificationsPermitted, allowFgsStart, !allowFgsStart);
     }
 
+    enum BootRestoreOutcome {
+        RESTORED_WITH_FGS("restored_with_fgs", true),
+        SKIPPED_FOREGROUND_ACTIVE("fg_active", false),
+        SKIPPED_WATCH_DISABLED_OR_UNPAIRED("disabled_or_unpaired", false),
+        SKIPPED_API35_FGS_DISALLOWED("api35_fgs_disallowed", false),
+        SKIPPED_DUPLICATE_BOOT_IN_PROCESS("duplicate_boot_in_process", false),
+        SKIPPED_FGS_DENIED("fgs_start_denied", false);
+
+        private final String reasonTag;
+        private final boolean restored;
+
+        BootRestoreOutcome(String reasonTag, boolean restored) {
+            this.reasonTag = reasonTag;
+            this.restored = restored;
+        }
+
+        String reasonTag() {
+            return reasonTag;
+        }
+
+        boolean restored() {
+            return restored;
+        }
+    }
+
+    private boolean bootCompletedHandledInProcess = false;
+
     boolean onBootOrPackageReplaced(
             boolean pairedAndAuthReady,
             boolean notificationsPermitted,
             boolean allowFgsStart,
             boolean fgsAlreadyRunning) {
+        return evaluateBootOrPackageReplaced(
+                        pairedAndAuthReady,
+                        notificationsPermitted,
+                        allowFgsStart,
+                        fgsAlreadyRunning,
+                        false)
+                .restored();
+    }
+
+    BootRestoreOutcome evaluateBootOrPackageReplaced(
+            boolean pairedAndAuthReady,
+            boolean notificationsPermitted,
+            boolean allowFgsStart,
+            boolean fgsAlreadyRunning,
+            boolean deduplicateBootInProcess) {
         this.notificationsPermitted = notificationsPermitted;
+        if (deduplicateBootInProcess && this.bootCompletedHandledInProcess) {
+            return BootRestoreOutcome.SKIPPED_DUPLICATE_BOOT_IN_PROCESS;
+        }
+        if (deduplicateBootInProcess) {
+            this.bootCompletedHandledInProcess = true;
+        }
         if (this.activityEverForegrounded && this.activityForegrounded) {
-            return false;
+            return BootRestoreOutcome.SKIPPED_FOREGROUND_ACTIVE;
         }
         boolean shouldRestore =
                 shouldRestoreWatchOnBootOrUpdate(
@@ -517,7 +576,14 @@ final class WatchLifecyclePolicy {
                         notificationsPermitted);
         if (!shouldRestore) {
             this.bootRestoreEligible = false;
-            return false;
+            return BootRestoreOutcome.SKIPPED_WATCH_DISABLED_OR_UNPAIRED;
+        }
+        // CT-BOOT-01: On Android 15+ (API 35-37), dataSync FGS cannot start from BOOT_COMPLETED.
+        // Never open an unprotected background mTLS/WSS socket or arm a 60m safety fuse when no
+        // FGS is permitted or running.
+        if (!allowFgsStart && !fgsAlreadyRunning && !this.fgsRunning) {
+            this.bootRestoreEligible = false;
+            return BootRestoreOutcome.SKIPPED_API35_FGS_DISALLOWED;
         }
         long now = elapsedClock.getAsLong();
         this.activityForegrounded = false;
@@ -536,20 +602,15 @@ final class WatchLifecyclePolicy {
             this.bootRestoreEligible = true;
             this.fgsRunning = true;
             actions.startWatchFgsImmediate(watchedIds, 0, this.watchPinned);
-        } else if (fgsAlreadyRunning) {
+        } else if (fgsAlreadyRunning || this.fgsRunning) {
             this.bootRestoreEligible = true;
             this.fgsRunning = true;
-        } else {
-            // Android 15 (API 35) forbids starting dataSync FGS directly from BOOT_COMPLETED.
-            // Record boot restore eligibility, arm safety-fuse timer & reconnect without FGS denial.
-            this.bootRestoreEligible = true;
-            rescheduleNextTimer(now);
-            return true;
         }
         if (this.fgsRunning) {
             rescheduleNextTimer(now);
+            return BootRestoreOutcome.RESTORED_WITH_FGS;
         }
-        return this.fgsRunning;
+        return BootRestoreOutcome.SKIPPED_FGS_DENIED;
     }
 
     void onFgsStartDeniedByOs() {
@@ -730,15 +791,9 @@ final class WatchLifecyclePolicy {
             return false;
         }
 
-        if (this.activityForegrounded) {
-            return true;
+        if (!this.activityForegrounded) {
+            this.observedAlertWhileBackgrounded = true;
         }
-
-        if (!this.fgsRunning) {
-            return false;
-        }
-
-        this.observedAlertWhileBackgrounded = true;
         if (this.notificationsPermitted) {
             long calibratedNotifTs =
                     (alert.timestampMs() > 0L && this.hasServerClockOffset)
@@ -758,6 +813,14 @@ final class WatchLifecyclePolicy {
                             alert.exitCode(),
                             alert.questionPrompt());
             actions.postSessionAlertNotification(displayAlert);
+        }
+
+        if (this.activityForegrounded) {
+            return true;
+        }
+
+        if (!this.fgsRunning) {
+            return this.notificationsPermitted;
         }
 
         int remainingWorking = sanitizeIds(remainingWorkingSessionIds).size();

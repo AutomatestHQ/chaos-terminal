@@ -794,6 +794,10 @@ public final class MainActivity extends Activity
         }
         mainHandler.removeCallbacks(watchStateHeartbeatRunnable);
         sendActiveSessionWatchState(false);
+        if (watchController != null && !isChangingConfigurations()) {
+            watchStartedForCurrentResume = false;
+            watchController.onActivityPaused();
+        }
         super.onPause();
     }
 
@@ -2215,20 +2219,89 @@ public final class MainActivity extends Activity
             onNewLocalTerminal();
             return;
         }
-        int baseIdx = wsClient.snapshotSessions().size() + 1;
-        if (baseIdx > monotonicQuickSpawnCounter) {
-            monotonicQuickSpawnCounter = baseIdx;
-        } else {
-            monotonicQuickSpawnCounter++;
-        }
         int spawnCols =
                 viewportController.isViewportMeasured() ? viewportController.basePhoneCols() : 80;
         int spawnRows =
                 viewportController.isViewportMeasured() ? viewportController.basePhoneRows() : 24;
-        String title = "term-" + monotonicQuickSpawnCounter;
+        String title = nextUniqueQuickTerminalTitle(wsClient.snapshotRemoteSessions());
         recordMobileSessionSpawnRequest(title, headedSpawnMode, spawnCols, spawnRows);
         wsClient.startSession(
                 title, "~", "/bin/bash", "tmux", headedSpawnMode, spawnCols, spawnRows);
+    }
+
+    static String nextUniqueQuickTerminalTitle(List<TerminalSessionModel> sessions) {
+        Set<Integer> usedOrdinals = new HashSet<>();
+        if (sessions != null) {
+            for (int i = 0; i < sessions.size(); i++) {
+                TerminalSessionModel s = sessions.get(i);
+                if (s == null || LocalDeviceShellSession.isLocalSessionId(s.sessionId())) {
+                    continue;
+                }
+                int ord = extractQuickTerminalOrdinal(s.title());
+                if (ord > 0) {
+                    usedOrdinals.add(ord);
+                }
+                int dispOrd = extractQuickTerminalOrdinal(s.displayTitle());
+                if (dispOrd > 0) {
+                    usedOrdinals.add(dispOrd);
+                }
+            }
+        }
+        int candidate = 1;
+        while (usedOrdinals.contains(candidate)) {
+            candidate++;
+        }
+        return "term-" + candidate;
+    }
+
+    static int extractQuickTerminalOrdinal(String rawTitle) {
+        if (rawTitle == null) {
+            return -1;
+        }
+        String trimmed = rawTitle.trim();
+        if (!trimmed.startsWith("term-")) {
+            return -1;
+        }
+        int idx = "term-".length();
+        int end = idx;
+        while (end < trimmed.length() && Character.isDigit(trimmed.charAt(end))) {
+            end++;
+        }
+        if (end == idx) {
+            return -1;
+        }
+        if (end < trimmed.length()) {
+            char next = trimmed.charAt(end);
+            if (!Character.isWhitespace(next) && next != '·') {
+                return -1;
+            }
+        }
+        try {
+            int parsed = Integer.parseInt(trimmed.substring(idx, end));
+            return parsed > 0 ? parsed : -1;
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    static String formatSpawnedSessionDiagnosticTitle(
+            TerminalSessionModel spawnedModel, String fallbackSessionId) {
+        if (spawnedModel == null) {
+            return fallbackSessionId;
+        }
+        String display = spawnedModel.displayTitle();
+        if (display == null || display.trim().isEmpty()) {
+            return fallbackSessionId;
+        }
+        if (LocalDeviceShellSession.isLocalSessionId(spawnedModel.sessionId())
+                || display.contains(" · ")) {
+            return display;
+        }
+        String cmd = spawnedModel.activeCommand();
+        if (cmd != null && !cmd.trim().isEmpty()) {
+            return display + " · " + cmd.trim();
+        }
+        return display;
     }
 
     @Override
@@ -2498,7 +2571,13 @@ public final class MainActivity extends Activity
             recentMobileSpawnUptimeById.put(newlyStartedSessionId, nowUptime);
             recentMobileSpawnTitleById.put(newlyStartedSessionId, spawnedTitle);
             DiagnosticRetrospectiveStore.recordEvent(
-                    this, "session_created", "Attached " + spawnedTitle + " (" + newlyStartedSessionId + ")");
+                    this,
+                    "session_created",
+                    "Attached "
+                            + formatSpawnedSessionDiagnosticTitle(spawnedModel, newlyStartedSessionId)
+                            + " ("
+                            + newlyStartedSessionId
+                            + ")");
             chromeViews.resetPartialBannerDismissed();
             keyDockController.dismissCommandEchoChipImmediate();
             // P0-AND-03: Submit the newly created session's buffer FIRST before pinning or resizing.
@@ -2965,8 +3044,11 @@ public final class MainActivity extends Activity
                         chromeViews.onNeedsInputAlert(sid, alertRawQ, alertOptCount);
             }
             refreshActiveSessionViewport(true, false);
-            if ("NEEDS_INPUT".equals(alert.alertKind())
-                    && allowNeedsInputCue
+            boolean isTaskDoneAlert = "TASK_FINISHED".equals(alert.alertKind());
+            if (isTaskDoneAlert) {
+                chromeViews.showForegroundAlertHudChip(alert, currentPalette());
+            }
+            if ((("NEEDS_INPUT".equals(alert.alertKind()) && allowNeedsInputCue) || isTaskDoneAlert)
                     && rootInsetsContainer != null) {
                 int hapticCode =
                         (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
@@ -3023,7 +3105,7 @@ public final class MainActivity extends Activity
             return;
         }
         clearTransientRemoteHudOverlays();
-        if (attempt == 1) {
+        if (attempt == 1 && watchController == null) {
             DiagnosticRetrospectiveStore.recordEvent(this, "ws_offline", reason);
         }
         String formattedDelay = String.format(Locale.US, "%.1fs", nextDelayMs / 1000.0);
@@ -3048,7 +3130,9 @@ public final class MainActivity extends Activity
     @Override
     public void onProtocolError(String diagnosticMessage) {
         clearTransientRemoteHudOverlays();
-        DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
+        if (watchController == null) {
+            DiagnosticRetrospectiveStore.recordEvent(this, "protocol_error", diagnosticMessage);
+        }
         chromeViews.completeOfflineRetryError(diagnosticMessage);
         if (pendingDrawerSyncError != null) {
             java.util.function.Consumer<String> errCb = pendingDrawerSyncError;

@@ -1572,7 +1572,20 @@ final class TerminalCopySheetController {
         pickerList.post(
                 () -> {
                     if (sheet.isShowing() && !activity.isFinishing() && !activity.isDestroyed()) {
-                        pickerList.setSelectionFromTop(Math.max(0, range[0] - 1), dp(28));
+                        final int targetIdx = Math.max(0, range[0] - 1);
+                        if (!pickerList.isInLayout()) {
+                            pickerList.setSelectionFromTop(targetIdx, dp(28));
+                        } else {
+                            pickerList.post(
+                                    () -> {
+                                        if (sheet.isShowing()
+                                                && !activity.isFinishing()
+                                                && !activity.isDestroyed()
+                                                && !pickerList.isInLayout()) {
+                                            pickerList.setSelectionFromTop(targetIdx, dp(28));
+                                        }
+                                    });
+                        }
                     }
                 });
 

@@ -170,7 +170,15 @@ public final class DiagnosticRetrospectiveStore {
                                         "Quarantined session_cache_v3.json after crash during cache restore",
                                         "");
                             }
-                            store.awaitPendingPersist(250L);
+                            int purgedShaders = purgeTransientCodeCacheQuietly(appContext);
+                            if (purgedShaders > 0) {
+                                store.appendEntry(
+                                        System.currentTimeMillis(),
+                                        "code_cache_purge",
+                                        "Purged " + purgedShaders + " transient code_cache entries after crash",
+                                        "");
+                            }
+                            store.persistSynchronouslyForCrash(250L);
                         } catch (Throwable ignored) {
                             // Never throw from UncaughtExceptionHandler.
                         } finally {
@@ -198,6 +206,86 @@ public final class DiagnosticRetrospectiveStore {
                 "cache_quarantine",
                 "Recovered from interrupted cache restore; quarantined session_cache_v3.json",
                 "");
+        return true;
+    }
+
+    static int purgeTransientCodeCacheQuietly(Context context) {
+        if (context == null) {
+            return 0;
+        }
+        try {
+            File codeCache = context.getCodeCacheDir();
+            return purgeDirectoryContentsOnly(codeCache);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    static int purgeDirectoryContentsOnly(File dir) {
+        if (dir == null || !dir.isDirectory()) {
+            return 0;
+        }
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return 0;
+        }
+        int deleted = 0;
+        for (File child : children) {
+            deleted += deleteRecursivelyBounded(child, 4);
+        }
+        return deleted;
+    }
+
+    private static int deleteRecursivelyBounded(File target, int remainingDepth) {
+        if (target == null || remainingDepth < 0 || !target.exists()) {
+            return 0;
+        }
+        int count = 0;
+        try {
+            if (Files.isSymbolicLink(target.toPath())) {
+                return target.delete() ? 1 : 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (target.isDirectory()) {
+            File[] kids = target.listFiles();
+            if (kids != null && remainingDepth > 0) {
+                for (File k : kids) {
+                    count += deleteRecursivelyBounded(k, remainingDepth - 1);
+                }
+            }
+        }
+        if (target.delete()) {
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * Ensures crash telemetry survives process termination even if {@code chaosterm-diag-io} is
+     * delayed: waits briefly for the background drain, then writes the ring snapshot directly if
+     * still dirty.
+     */
+    public boolean persistSynchronouslyForCrash(long asyncWaitMs) {
+        if (awaitPendingPersist(asyncWaitMs)) {
+            return true;
+        }
+        final List<DiagnosticEntry> snapshot;
+        final long gen;
+        synchronized (lock) {
+            if (!persistDirty || memoryRing == null) {
+                return completedPersistGen >= pendingPersistGen;
+            }
+            snapshot = new ArrayList<>(memoryRing);
+            gen = pendingPersistGen;
+            persistDirty = false;
+        }
+        writeSnapshotToFile(snapshot, ".crash.tmp");
+        synchronized (lock) {
+            if (gen > completedPersistGen) {
+                completedPersistGen = gen;
+            }
+        }
         return true;
     }
 
@@ -694,6 +782,7 @@ public final class DiagnosticRetrospectiveStore {
         }
 
         List<DiagnosticEntry> entries = snapshotEntries();
+        appendRecentUncaughtCrashesSection(entries, sb);
         sb.append("--- On-Device Rolling Events (")
                 .append(entries.size())
                 .append(" / ")
@@ -796,7 +885,8 @@ public final class DiagnosticRetrospectiveStore {
             }
         }
         if (sampleLen > 0 && printable * 4 < sampleLen * 3) {
-            return Collections.emptyList();
+            return Collections.singletonList(
+                    "<binary-proto-tombstone bytes=" + rawBytes.length + ">");
         }
         String decoded = new String(rawBytes, StandardCharsets.UTF_8);
         String[] rawLines = decoded.split("\n");
@@ -818,6 +908,155 @@ public final class DiagnosticRetrospectiveStore {
         return Collections.unmodifiableList(out);
     }
 
+    static final int MAX_HISTORICAL_EXIT_FETCH = 16;
+    static final int MAX_DISPLAYED_EXITS = 8;
+
+    public record HistoricalExitRecord(
+            long timestampMs,
+            int reasonCode,
+            int status,
+            int importance,
+            int pid,
+            long pssKb,
+            long rssKb,
+            String description,
+            String processStateSummary,
+            List<String> traceLines) {}
+
+    static boolean isActionableExitReason(int reasonCode, int status) {
+        return reasonCode == 4 // REASON_CRASH
+                || reasonCode == 5 // REASON_CRASH_NATIVE
+                || reasonCode == 6 // REASON_ANR
+                || reasonCode == 3 // REASON_LOW_MEMORY
+                || reasonCode == 7 // REASON_INITIALIZATION_FAILURE
+                || reasonCode == 9 // REASON_EXCESSIVE_RESOURCE_USAGE
+                || reasonCode == 14 // REASON_FREEZER
+                || (reasonCode == 2 && status == 9); // REASON_SIGNALED (SIGKILL)
+    }
+
+    static String decodeProcessStateSummaryBytes(byte[] rawSummary) {
+        if (rawSummary == null || rawSummary.length == 0) {
+            return "";
+        }
+        int len = Math.min(rawSummary.length, 128);
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            int b = rawSummary[i] & 0xFF;
+            if (b >= 0x20 && b <= 0x7E) {
+                sb.append((char) b);
+            }
+        }
+        return clampLen(sanitizeZeroPii(sb.toString().trim()), 128);
+    }
+
+    static List<HistoricalExitRecord> selectPrioritizedExitRecords(
+            List<HistoricalExitRecord> fetched, int maxDisplay) {
+        if (fetched == null || fetched.isEmpty() || maxDisplay <= 0) {
+            return Collections.emptyList();
+        }
+        int limit = Math.min(maxDisplay, fetched.size());
+        List<HistoricalExitRecord> selected = new ArrayList<>(limit);
+        boolean[] included = new boolean[fetched.size()];
+        // Keep the top 4 most-recent exits in chronological order, then reserve remaining slots
+        // for any older actionable CRASH/ANR/FREEZER exits that would otherwise be evicted by
+        // repeated user force-stops.
+        int recentBase = Math.min(4, limit);
+        for (int i = 0; i < recentBase; i++) {
+            selected.add(fetched.get(i));
+            included[i] = true;
+        }
+        for (int i = recentBase; i < fetched.size() && selected.size() < limit; i++) {
+            HistoricalExitRecord rec = fetched.get(i);
+            if (isActionableExitReason(rec.reasonCode(), rec.status())) {
+                selected.add(rec);
+                included[i] = true;
+            }
+        }
+        for (int i = recentBase; i < fetched.size() && selected.size() < limit; i++) {
+            if (!included[i]) {
+                selected.add(fetched.get(i));
+                included[i] = true;
+            }
+        }
+        return Collections.unmodifiableList(selected);
+    }
+
+    static void formatHistoricalExitsSection(
+            List<HistoricalExitRecord> fetched, int totalFetchedCount, StringBuilder sb) {
+        List<HistoricalExitRecord> chosen =
+                selectPrioritizedExitRecords(fetched, MAX_DISPLAYED_EXITS);
+        sb.append("--- OS Process Exits (").append(chosen.size());
+        if (totalFetchedCount > chosen.size()) {
+            sb.append(" of ").append(totalFetchedCount);
+        }
+        sb.append(") ---\n");
+        for (int i = 0; i < chosen.size(); i++) {
+            HistoricalExitRecord info = chosen.get(i);
+            int reasonCode = info.reasonCode();
+            sb.append('#')
+                    .append(i + 1)
+                    .append(" ts=")
+                    .append(info.timestampMs())
+                    .append(" reason=")
+                    .append(decodeExitReasonSymbolicName(reasonCode))
+                    .append('(')
+                    .append(reasonCode)
+                    .append(") status=")
+                    .append(info.status())
+                    .append(" importance=")
+                    .append(info.importance());
+            if (info.pid() > 0) {
+                sb.append(" pid=").append(info.pid());
+            }
+            if (info.pssKb() > 0L || info.rssKb() > 0L) {
+                sb.append(" pssKb=").append(info.pssKb()).append(" rssKb=").append(info.rssKb());
+            }
+            if (info.processStateSummary() != null && !info.processStateSummary().isEmpty()) {
+                sb.append(" state=").append(info.processStateSummary());
+            }
+            sb.append(" desc=").append(sanitizeZeroPii(info.description())).append('\n');
+            if (info.traceLines() != null) {
+                for (int t = 0; t < info.traceLines().size(); t++) {
+                    sb.append("    trace: ").append(info.traceLines().get(t)).append('\n');
+                }
+            }
+        }
+        sb.append('\n');
+    }
+
+    private static void appendRecentUncaughtCrashesSection(
+            List<DiagnosticEntry> entries, StringBuilder sb) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        List<DiagnosticEntry> crashes = new ArrayList<>();
+        for (int i = entries.size() - 1; i >= 0 && crashes.size() < 5; i--) {
+            DiagnosticEntry e = entries.get(i);
+            if ("uncaught_crash".equals(e.category())
+                    || "cache_restore_crash".equals(e.category())) {
+                crashes.add(e);
+            }
+        }
+        if (crashes.isEmpty()) {
+            return;
+        }
+        sb.append("--- Recent Uncaught Crashes (").append(crashes.size()).append(") ---\n");
+        for (int i = 0; i < crashes.size(); i++) {
+            DiagnosticEntry c = crashes.get(i);
+            sb.append('[')
+                    .append(c.timestampMs())
+                    .append("] ")
+                    .append(c.category())
+                    .append(": ")
+                    .append(c.summary())
+                    .append('\n');
+            if (c.detail() != null && !c.detail().isEmpty()) {
+                sb.append("    ").append(c.detail()).append('\n');
+            }
+        }
+        sb.append('\n');
+    }
+
     @android.annotation.TargetApi(Build.VERSION_CODES.R)
     private static final class Api30ExitInfoHelper {
         static void appendHistoricalExits(Context context, StringBuilder sb) {
@@ -828,43 +1067,42 @@ public final class DiagnosticRetrospectiveStore {
                     return;
                 }
                 List<ApplicationExitInfo> exits =
-                        am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 5);
-                sb.append("--- OS Process Exits (").append(exits.size()).append(") ---\n");
+                        am.getHistoricalProcessExitReasons(
+                                context.getPackageName(), 0, MAX_HISTORICAL_EXIT_FETCH);
+                List<HistoricalExitRecord> records = new ArrayList<>(exits.size());
                 for (int i = 0; i < exits.size(); i++) {
                     ApplicationExitInfo info = exits.get(i);
                     int reasonCode = info.getReason();
-                    sb.append('#')
-                            .append(i + 1)
-                            .append(" ts=")
-                            .append(info.getTimestamp())
-                            .append(" reason=")
-                            .append(decodeExitReasonSymbolicName(reasonCode))
-                            .append('(')
-                            .append(reasonCode)
-                            .append(") status=")
-                            .append(info.getStatus())
-                            .append(" importance=")
-                            .append(info.getImportance())
-                            .append(" desc=")
-                            .append(sanitizeZeroPii(info.getDescription()))
-                            .append('\n');
-                    if (reasonCode == ApplicationExitInfo.REASON_CRASH_NATIVE
-                            || reasonCode == ApplicationExitInfo.REASON_ANR
-                            || reasonCode == ApplicationExitInfo.REASON_CRASH) {
+                    List<String> traceHeader = Collections.emptyList();
+                    if (isActionableExitReason(reasonCode, info.getStatus())) {
                         try {
-                            List<String> traceHeader =
+                            traceHeader =
                                     extractSanitizedTombstoneHeaderLines(
                                             info.getTraceInputStream(),
                                             MAX_TOMBSTONE_HEADER_LINES,
                                             MAX_TOMBSTONE_HEADER_CHARS);
-                            for (int t = 0; t < traceHeader.size(); t++) {
-                                sb.append("    trace: ").append(traceHeader.get(t)).append('\n');
-                            }
                         } catch (Throwable ignoredTrace) {
                         }
                     }
+                    String stateSummary = "";
+                    try {
+                        stateSummary = decodeProcessStateSummaryBytes(info.getProcessStateSummary());
+                    } catch (Throwable ignoredSummary) {
+                    }
+                    records.add(
+                            new HistoricalExitRecord(
+                                    info.getTimestamp(),
+                                    reasonCode,
+                                    info.getStatus(),
+                                    info.getImportance(),
+                                    info.getPid(),
+                                    info.getPss(),
+                                    info.getRss(),
+                                    info.getDescription(),
+                                    stateSummary,
+                                    traceHeader));
                 }
-                sb.append('\n');
+                formatHistoricalExitsSection(records, exits.size(), sb);
             } catch (Throwable ignored) {
             }
         }
@@ -926,6 +1164,10 @@ public final class DiagnosticRetrospectiveStore {
     }
 
     private void writeSnapshotOnIoThread(List<DiagnosticEntry> entries) {
+        writeSnapshotToFile(entries, ".tmp");
+    }
+
+    private void writeSnapshotToFile(List<DiagnosticEntry> entries, String tmpSuffix) {
         if (logFile == null || entries == null) {
             return;
         }
@@ -946,7 +1188,7 @@ public final class DiagnosticRetrospectiveStore {
             sb.append("}\n");
         }
         byte[] utf8 = sb.toString().getBytes(StandardCharsets.UTF_8);
-        File tmpFile = new File(parent, logFile.getName() + ".tmp");
+        File tmpFile = new File(parent, logFile.getName() + tmpSuffix);
         try {
             try (FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
                 fos.write(utf8);

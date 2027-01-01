@@ -2707,6 +2707,20 @@ final class ViewportScrollAndZoomController {
         TerminalScrollController ctrl = activeScrollController();
         ctrl.enterUserBrowsedUpForSearch();
         int centerOffset = Math.max(dp(18), terminalListView.getHeight() / 3);
+        if (terminalListView.isInLayout()) {
+            postOnNextPostLayoutFrame(
+                    () -> {
+                        if (terminalListView != null
+                                && !terminalListView.isInLayout()
+                                && terminalAdapter != null
+                                && targetLineIndex < terminalAdapter.getCount()) {
+                            terminalListView.setSelectionFromTop(targetLineIndex, centerOffset);
+                            captureCurrentAnchorIfBrowsedUp(activeScrollController());
+                            syncJumpPillUi();
+                        }
+                    });
+            return;
+        }
         terminalListView.setSelectionFromTop(targetLineIndex, centerOffset);
         captureCurrentAnchorIfBrowsedUp(ctrl);
         syncJumpPillUi();
