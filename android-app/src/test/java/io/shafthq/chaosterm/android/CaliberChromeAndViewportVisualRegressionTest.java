@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.android;
 
+import io.shafthq.chaosterm.core.ChaosTerminalVersion;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -360,6 +361,75 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
             }
         }
         return out.toString();
+    }
+
+    @Test
+    public void testSettingsFooterMatchesManifestAndCalVerStamping() throws Exception {
+        Path manifestPath = Path.of("android-app/src/main/AndroidManifest.xml");
+        if (!Files.isRegularFile(manifestPath)) {
+            manifestPath = Path.of("src/main/AndroidManifest.xml");
+        }
+        String manifest = Files.readString(manifestPath);
+        Matcher verNameMatcher = Pattern.compile("android:versionName=\"([^\"]+)\"").matcher(manifest);
+        Matcher verCodeMatcher = Pattern.compile("android:versionCode=\"(\\d+)\"").matcher(manifest);
+        Assertions.assertThat(verNameMatcher.find()).as("AndroidManifest.xml must declare android:versionName").isTrue();
+        Assertions.assertThat(verCodeMatcher.find()).as("AndroidManifest.xml must declare android:versionCode").isTrue();
+
+        String manifestVersionName = verNameMatcher.group(1);
+        long manifestVersionCode = Long.parseLong(verCodeMatcher.group(1));
+        Assertions.assertThat(manifestVersionCode).isGreaterThan(0L);
+        Assertions.assertThat(DiagnosticRetrospectiveStore.FALLBACK_APP_VERSION_NAME)
+                .as("DiagnosticRetrospectiveStore fallback versionName must stay aligned with AndroidManifest.xml")
+                .isEqualTo(manifestVersionName);
+
+        String expectedManifestLabel = manifestVersionName + " (" + manifestVersionCode + ")";
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatAppVersionLabel(
+                                manifestVersionName, manifestVersionCode))
+                .isEqualTo(expectedManifestLabel);
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatMatchedVersionFooter(
+                                manifestVersionName, manifestVersionCode, "4.20261231.11", true))
+                .isEqualTo("Client " + expectedManifestLabel + " \u00B7 Daemon v4.20261231.11");
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatMatchedVersionFooter(
+                                manifestVersionName, manifestVersionCode, "v4.20261231.11", true))
+                .isEqualTo("Client " + expectedManifestLabel + " \u00B7 Daemon v4.20261231.11");
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatMatchedVersionFooter(
+                                manifestVersionName, manifestVersionCode, "", true))
+                .isEqualTo("Client " + expectedManifestLabel + " \u00B7 Daemon connected");
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatMatchedVersionFooter(
+                                manifestVersionName, manifestVersionCode, "", false))
+                .isEqualTo("Client " + expectedManifestLabel + " \u00B7 Daemon offline");
+
+        // CalVer APK + daemon matched footer parity (#211, #395)
+        int calverCode = ChaosTerminalVersion.versionToAndroidCode("4.20261231.11");
+        Assertions.assertThat(calverCode).isEqualTo(400_364_011);
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatAppVersionLabel(
+                                "4.20261231.11", calverCode))
+                .isEqualTo("4.20261231.11 (400364011)");
+        Assertions.assertThat(
+                        DiagnosticRetrospectiveStore.formatMatchedVersionFooter(
+                                "4.20261231.11", calverCode, "4.20261231.11", true))
+                .isEqualTo("Client 4.20261231.11 (400364011) \u00B7 Daemon v4.20261231.11");
+
+        String settingsSrc = readMainSource("WorkspaceSettingsController.java");
+        Assertions.assertThat(settingsSrc)
+                .contains("DiagnosticRetrospectiveStore.resolveAppVersionFooter(activity)")
+                .contains("versionFooterTv.setGravity(Gravity.CENTER)")
+                .contains("versionFooterTv.setTypeface(Typeface.MONOSPACE)")
+                .contains("TerminalUiKit.applyCaliberTabularZero(versionFooterTv)")
+                .contains("versionFooterTv.setTextColor(pal.textMuted)");
+        Assertions.assertThat(
+                        Pattern.compile(
+                                        "versionFooterTv\\.setText\\(\\s*DiagnosticRetrospectiveStore\\.resolveMatchedVersionFooter\\(\\s*activity\\s*,\\s*DiagnosticRetrospectiveStore\\.latestServerHealth\\(\\)\\s*,\\s*online\\s*\\)\\s*\\)\\s*;")
+                                .matcher(settingsSrc)
+                                .find())
+                .as("refreshSettingsUi must update versionFooterTv with resolveMatchedVersionFooter(activity, latestServerHealth(), online)")
+                .isTrue();
     }
 
     private static Path resolveAndroidMainDir() {
