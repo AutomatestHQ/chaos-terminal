@@ -60,13 +60,13 @@ class ReleaseContractTest(unittest.TestCase):
             for tool in ("java", "javac"):
                 p = jdk_dir / "bin" / f"{tool}{exe}"
                 p.write_text("#!/bin/sh\n", encoding="utf-8")
-                p.chmod(0o755)
+                p.chmod(0o700)
             sdk = root / "sdk" / "build-tools" / "35.0.0"
             sdk.mkdir(parents=True)
             for tool in ("aapt2", "zipalign", "apksigner"):
                 p = sdk / f"{tool}{exe}"
                 p.write_text("#!/bin/sh\n", encoding="utf-8")
-                p.chmod(0o755)
+                p.chmod(0o700)
 
             with mock.patch.dict(
                 os.environ,
@@ -275,17 +275,24 @@ class ReleaseContractTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rc.upgrade_local_daemon(sym_jar, home_dir=fake_home, dry_run=True)
 
-                # World-writable parent dir rejected
+                # World-writable parent dir rejected (simulated via lstat without creating 0777 dir on disk)
                 ww_dir = root / "ww"
-                ww_dir.mkdir()
-                os.chmod(ww_dir, 0o777)
+                ww_dir.mkdir(mode=0o700)
                 ww_jar = ww_dir / "daemon.jar"
                 _make_fake_daemon_jar(ww_jar, version)
-                try:
+                real_lstat = os.lstat
+
+                def _fake_ww_lstat(p: object, *, _target: Path = ww_dir) -> os.stat_result:
+                    st = real_lstat(p)
+                    if Path(os.fspath(p)) == _target:
+                        vals = list(st)
+                        vals[0] = (st.st_mode & ~0o777) | 0o777
+                        return os.stat_result(vals)
+                    return st
+
+                with mock.patch.object(rc.os, "lstat", side_effect=_fake_ww_lstat):
                     with self.assertRaises(ValueError):
                         rc.upgrade_local_daemon(ww_jar, home_dir=fake_home, dry_run=True)
-                finally:
-                    os.chmod(ww_dir, 0o700)
 
             # Failed supervised_upgrade_daemon_jar rolls back previous RELEASE_META.json
             dest_jar = rc.install_autostart.resolve_persistent_jar_path(
@@ -382,16 +389,23 @@ class ReleaseContractTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rc._validate_flat_remote(bad_remote, "archive")
 
-            # 8. World-writable target directory itself rejected
+            # 8. World-writable target directory itself rejected (simulated via lstat)
             if os.name == "posix":
                 ww_dist = root / "ww_dist"
-                ww_dist.mkdir()
-                os.chmod(ww_dist, 0o777)
-                try:
+                ww_dist.mkdir(mode=0o700)
+                real_lstat = os.lstat
+
+                def _fake_ww_dist_lstat(p: object, *, _target: Path = ww_dist) -> os.stat_result:
+                    st = real_lstat(p)
+                    if Path(os.fspath(p)) == _target:
+                        vals = list(st)
+                        vals[0] = (st.st_mode & ~0o777) | 0o777
+                        return os.stat_result(vals)
+                    return st
+
+                with mock.patch.object(rc.os, "lstat", side_effect=_fake_ww_dist_lstat):
                     with self.assertRaises(ValueError):
                         rc._assert_no_symlink_parents(ww_dist, check_self=True, reject_world_writable_parent=True)
-                finally:
-                    os.chmod(ww_dist, 0o700)
 
             # 9. verify_dist_dir rejects --version mismatch & missing android_version_code
             dist_mismatch = _make_fake_dist(root / "m", version="4.20270101.6")

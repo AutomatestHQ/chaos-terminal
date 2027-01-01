@@ -181,7 +181,7 @@ def _atomic_write_bytes(dest: Path, data: bytes, *, mode: int = 0o600) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
-    fd = os.open(str(tmp), flags, mode)
+    fd = os.open(str(tmp), flags, 0o600)
     try:
         with os.fdopen(fd, "wb") as fh:
             fd = -1
@@ -189,7 +189,7 @@ def _atomic_write_bytes(dest: Path, data: bytes, *, mode: int = 0o600) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         if os.name == "posix":
-            os.chmod(tmp, mode)
+            os.chmod(tmp, 0o600)
         os.replace(str(tmp), str(dest))
     except BaseException:
         if fd >= 0:
@@ -203,7 +203,7 @@ def _copy_regular_nofollow(
     src: Path,
     dest: Path,
     *,
-    mode: int = 0o644,
+    mode: int = 0o600,
     expected_sha256: str | None = None,
 ) -> str:
     """TOCTOU-hardened O_NOFOLLOW + O_BINARY atomic copy returning verified SHA-256."""
@@ -213,7 +213,7 @@ def _copy_regular_nofollow(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_BINARY
-    fd = os.open(str(tmp), flags, mode)
+    fd = os.open(str(tmp), flags, 0o600)
     h = hashlib.sha256()
     try:
         with _open_regular_nofollow(src, mode="rb") as rfh, os.fdopen(fd, "wb") as wfh:
@@ -230,7 +230,7 @@ def _copy_regular_nofollow(
         if expected_sha256 is not None and not hmac.compare_digest(digest, expected_sha256.lower()):
             raise RuntimeError(f"TOCTOU digest drift while copying {src.name}: {digest} != {expected_sha256}")
         if os.name == "posix":
-            os.chmod(tmp, mode)
+            os.chmod(tmp, 0o600)
         os.replace(str(tmp), str(dest))
         return digest
     except BaseException:
@@ -596,7 +596,7 @@ def write_and_verify_sha256sums(dist_dir: Path, filenames: list[str]) -> Path:
         digest = _sha256_file_nofollow(target)
         lines.append(f"{digest}  {name}")
     sums_path = dist_dir / "SHA256SUMS.txt"
-    _atomic_write_bytes(sums_path, ("\n".join(lines) + "\n").encode("utf-8"), mode=0o644)
+    _atomic_write_bytes(sums_path, ("\n".join(lines) + "\n").encode("utf-8"), mode=0o600)
     return sums_path
 
 
@@ -637,7 +637,7 @@ def build_sealed_release(
     _atomic_write_bytes(
         meta_path,
         (json.dumps(meta, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-        mode=0o644,
+        mode=0o600,
     )
 
     if daemon_jar is not None:
@@ -660,7 +660,7 @@ def build_sealed_release(
 
     staged_jar_name = f"chaos-terminal-daemon-v{clean_ver}.jar"
     staged_jar = dist_dir / staged_jar_name
-    _copy_regular_nofollow(src_jar, staged_jar, mode=0o644)
+    _copy_regular_nofollow(src_jar, staged_jar, mode=0o600)
     ct_version.embed_release_meta_in_jar(staged_jar, meta_path)
 
     staged_files = [staged_jar_name, "RELEASE_META.json"]
@@ -669,7 +669,7 @@ def build_sealed_release(
         src_apk = apk_path.expanduser()
         _assert_no_symlink_parents(src_apk, check_self=True)
         staged_apk_name = f"chaos-terminal-v{clean_ver}.apk"
-        _copy_regular_nofollow(src_apk, dist_dir / staged_apk_name, mode=0o644)
+        _copy_regular_nofollow(src_apk, dist_dir / staged_apk_name, mode=0o600)
         staged_files.append(staged_apk_name)
     elif not skip_apk:
         env = dict(os.environ)
@@ -692,7 +692,7 @@ def build_sealed_release(
         built_apk = repo_root / "android-app" / "build" / "standalone" / "chaosterm-android-release-signed.apk"
         _assert_no_symlink_parents(built_apk, check_self=True)
         staged_apk_name = f"chaos-terminal-v{clean_ver}.apk"
-        _copy_regular_nofollow(built_apk, dist_dir / staged_apk_name, mode=0o644)
+        _copy_regular_nofollow(built_apk, dist_dir / staged_apk_name, mode=0o600)
         staged_files.append(staged_apk_name)
 
     write_and_verify_sha256sums(dist_dir, staged_files)
@@ -937,8 +937,8 @@ def publish_flat_drive(
         stage = Path(os.path.realpath(td))
         bin_stage = stage / "binaries"
         bin_stage.mkdir(mode=0o700)
-        _copy_regular_nofollow(apk_src, bin_stage / fresh_apk_name, mode=0o644, expected_sha256=apk_sha)
-        _copy_regular_nofollow(jar_src, bin_stage / fresh_jar_name, mode=0o644, expected_sha256=jar_sha)
+        _copy_regular_nofollow(apk_src, bin_stage / fresh_apk_name, mode=0o600, expected_sha256=apk_sha)
+        _copy_regular_nofollow(jar_src, bin_stage / fresh_jar_name, mode=0o600, expected_sha256=jar_sha)
 
         copy_bins = subprocess.run(
             ["rclone", "copy", str(bin_stage), clean_remote],
@@ -977,7 +977,7 @@ def publish_flat_drive(
         _atomic_write_bytes(
             meta_stage / "RELEASE_META.json",
             (json.dumps(out_meta, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-            mode=0o644,
+            mode=0o600,
         )
         meta_sha = _sha256_file_nofollow(meta_stage / "RELEASE_META.json")
         sums_lines = sorted(
@@ -991,7 +991,7 @@ def publish_flat_drive(
         _atomic_write_bytes(
             meta_stage / "SHA256SUMS.txt",
             ("\n".join(sums_lines) + "\n").encode("utf-8"),
-            mode=0o644,
+            mode=0o600,
         )
 
         copy_meta = subprocess.run(
