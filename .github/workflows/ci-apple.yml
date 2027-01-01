@@ -17,7 +17,7 @@ jobs:
     # Isolated from README-badged ci.yml so starved GitHub macOS runner queues never paint public badges red (D3-B).
     # Unified nightly-only macOS parity check (schedule + workflow_dispatch only; release-daily.yml handles IPA releases).
     name: Advisory macOS & Apple SwiftPM Parity (nightly)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 45
     continue-on-error: true
     defaults:
@@ -50,7 +50,7 @@ jobs:
           [ -x /opt/homebrew/bin/bash ] || [ -x /usr/local/bin/bash ] || brew install bash
           tmux -V
 
-      - name: Build & Test protocol-core and Daemon JAR (macos-latest)
+      - name: Build & Test protocol-core and Daemon JAR (macos-15)
         run: |
           bash scripts/mvn_retry.sh -B -ntp clean package -DexcludedGroups=linux-n-tty
           java -jar chaos-server/target/chaos-terminal-daemon.jar --version

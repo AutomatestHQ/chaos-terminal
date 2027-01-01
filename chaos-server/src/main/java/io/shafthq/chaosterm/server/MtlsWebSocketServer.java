@@ -229,7 +229,52 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 : tunnelHealthSupplier;
         this.voiceIpcForwarder = createVoiceIpcForwarder();
         this.aguiIpcStore = createAguiIpcStore();
-        this.filePasteStore = new RemoteFilePasteStore(this.ptyManager);
+        this.filePasteStore = new RemoteFilePasteStore(
+                RemoteFilePasteStore.resolveDefaultStagingRoot(System.getenv()),
+                RemoteFilePasteStore.resolveMaxBytes(System.getenv()),
+                new RemoteFilePasteStore.SessionGateway() {
+                    @Override
+                    public boolean sessionExists(String sessionId) {
+                        if (androidFleetHostBridge.hasActiveSession(sessionId)) {
+                            return true;
+                        }
+                        return ptyManager.listSessions().stream()
+                                .anyMatch(x -> x != null && sessionId.equals(x.sessionId()));
+                    }
+
+                    @Override
+                    public java.nio.file.Path resolveActiveCwd(String sessionId) {
+                        if (androidFleetHostBridge.hasActiveSession(sessionId)) {
+                            return null;
+                        }
+                        return ptyManager.resolveActiveSessionCwd(sessionId);
+                    }
+
+                    @Override
+                    public boolean isBracketedPasteActive(String sessionId) {
+                        if (androidFleetHostBridge.hasActiveSession(sessionId)) {
+                            return false;
+                        }
+                        return ptyManager.isSessionBracketedPasteActive(sessionId);
+                    }
+
+                    @Override
+                    public boolean isWindowsShell(String sessionId) {
+                        if (androidFleetHostBridge.hasActiveSession(sessionId)) {
+                            return false;
+                        }
+                        return ptyManager.isSessionWindowsFallback(sessionId);
+                    }
+
+                    @Override
+                    public void injectInput(String sessionId, byte[] utf8Bytes) throws IOException {
+                        if (androidFleetHostBridge.hasActiveSession(sessionId)) {
+                            androidFleetHostBridge.sendInput(sessionId, utf8Bytes);
+                            return;
+                        }
+                        ptyManager.sendInput(sessionId, utf8Bytes);
+                    }
+                });
         this.androidFleetHostBridge.setOnAdbRefreshComplete(this::broadcastFleetHostsSnapshot);
 
         this.authDeadlineMs = (runtimeConfig != null)
@@ -1333,6 +1378,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             client.enqueueCausalSessionControlFrame(exitFrame, sid, finalWatermark);
         }
         broadcastSessionList(mergedSessionsList(ptyManager.listSessions()));
+        filePasteStore.purgeSessionStaging(sid);
     }
 
     /**
