@@ -482,11 +482,12 @@ def _validate_archive_entries(
     seen_sealed_allowed: set[str] = set()
     for info in infos:
         member = info.filename
+        raw_member = getattr(info, "orig_filename", member)
         parts = [p for p in re.split(r"[\\/]", member) if p]
         has_drive = (len(member) >= 2 and member[1] == ":") or any(":" in p for p in parts[:1])
         if member.startswith("/") or member.startswith("\\") or ".." in parts or has_drive:
             raise RuntimeError(f"Unsafe path in {label} {archive_name}: {member!r}")
-        if allow_sealed_apk and member in _SEALED_APK_ALLOWED_ENTRIES:
+        if allow_sealed_apk and raw_member == member and member in _SEALED_APK_ALLOWED_ENTRIES:
             if member in seen_sealed_allowed:
                 raise RuntimeError(f"Duplicate sealed APK allowlisted entry in {label} {archive_name}: {member!r}")
             seen_sealed_allowed.add(member)

@@ -181,7 +181,8 @@ def _check_zip_entries_clean(
     errors: list[str] = []
     seen_sealed_allowed: set[str] = set()
     for info in zf.infolist():
-        if allow_sealed_apk_entries and info.filename in SEALED_APK_ALLOWED_ENTRIES:
+        raw_member = getattr(info, "orig_filename", info.filename)
+        if allow_sealed_apk_entries and raw_member == info.filename and info.filename in SEALED_APK_ALLOWED_ENTRIES:
             if info.filename in seen_sealed_allowed:
                 errors.append(f"{label}: archive contains duplicate sealed APK entry {info.filename!r}")
             else:
