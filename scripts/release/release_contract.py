@@ -71,6 +71,12 @@ _SENSITIVE_FILENAMES = frozenset(
     }
 )
 _FORBIDDEN_STAGE_SUFFIXES = (".idsig", ".p12", ".pfx", ".jks", ".keystore", ".pem", ".key")
+_SEALED_APK_ALLOWED_ENTRIES = frozenset(
+    {
+        "assets/chaosterm-lock.properties",
+        "assets/certs/android-client-mtls.p12",
+    }
+)
 
 
 def _emit(payload: dict[str, Any], *, as_json: bool, summary: str) -> None:
@@ -314,20 +320,49 @@ def find_android_build_tool(name: str) -> Path:
     raise FileNotFoundError(f"Android build-tool {name!r} not found on PATH or ANDROID_HOME/build-tools")
 
 
-def _signing_paths() -> tuple[Path, Path]:
-    secrets_dir = Path.home() / ".chaosterm-secrets"
-    ks = Path(
-        os.environ.get("CHAOSTERM_ANDROID_KEYSTORE", str(secrets_dir / "android-release-signing.p12"))
+def _resolve_signing_file(
+    explicit_path: Path | None,
+    env_var: str,
+    filename: str,
+) -> Path:
+    if explicit_path is not None:
+        return explicit_path.expanduser()
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        return Path(env_val).expanduser()
+    canonical = (
+        install_autostart.resolve_config_base_dir()
+        / "chaos-terminal"
+        / ".chaosterm-secrets"
+        / filename
     )
-    pw = Path(
-        os.environ.get("CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE", str(secrets_dir / "android-release-signing.pass"))
+    legacy = Path.home() / ".chaosterm-secrets" / filename
+    if os.path.lexists(canonical) or not os.path.lexists(legacy):
+        return canonical
+    return legacy
+
+
+def _signing_paths(
+    *,
+    keystore_path: Path | None = None,
+    keystore_pass_file: Path | None = None,
+) -> tuple[Path, Path]:
+    ks = _resolve_signing_file(
+        keystore_path, "CHAOSTERM_ANDROID_KEYSTORE", "android-release-signing.p12"
+    )
+    pw = _resolve_signing_file(
+        keystore_pass_file, "CHAOSTERM_ANDROID_KEYSTORE_PASS_FILE", "android-release-signing.pass"
     )
     return ks, pw
 
 
-def _check_signing_files_readable() -> list[str]:
+def _check_signing_files_readable(
+    *,
+    keystore_path: Path | None = None,
+    keystore_pass_file: Path | None = None,
+) -> list[str]:
     missing: list[str] = []
-    for req in _signing_paths():
+    for req in _signing_paths(keystore_path=keystore_path, keystore_pass_file=keystore_pass_file):
         try:
             _assert_no_symlink_parents(req, check_self=True)
         except ValueError:
@@ -344,6 +379,8 @@ def run_preflight(
     version: str | None = None,
     baseline_version_code: int = DEFAULT_BASELINE_VERSION_CODE,
     skip_signing_check: bool = False,
+    keystore_path: Path | None = None,
+    keystore_pass_file: Path | None = None,
 ) -> dict[str, Any]:
     """Validate JDK (javac), Android build-tools, non-shallow git, CalVer, and signing readability."""
     if version is not None:
@@ -375,10 +412,17 @@ def run_preflight(
     zipalign = find_android_build_tool("zipalign")
     apksigner = find_android_build_tool("apksigner")
 
-    missing_signing = _check_signing_files_readable()
+    missing_signing = _check_signing_files_readable(
+        keystore_path=keystore_path,
+        keystore_pass_file=keystore_pass_file,
+    )
     if missing_signing and not skip_signing_check:
         raise FileNotFoundError(f"Missing or unreadable owner signing file(s): {', '.join(missing_signing)}")
 
+    resolved_ks, resolved_pw = _signing_paths(
+        keystore_path=keystore_path,
+        keystore_pass_file=keystore_pass_file,
+    )
     return {
         "ok": True,
         "action": "preflight",
@@ -391,6 +435,8 @@ def run_preflight(
         "aapt2": str(aapt2),
         "zipalign": str(zipalign),
         "apksigner": str(apksigner),
+        "keystore_path": str(resolved_ks),
+        "keystore_pass_file": str(resolved_pw),
         "signing_configured": len(missing_signing) == 0,
     }
 
@@ -409,14 +455,27 @@ def _read_bounded_zip_entry(zf: zipfile.ZipFile, entry_name: str, *, max_bytes: 
     return raw
 
 
-def _validate_archive_entries(zf: zipfile.ZipFile, archive_name: str, *, label: str) -> list[zipfile.ZipInfo]:
+def _validate_archive_entries(
+    zf: zipfile.ZipFile,
+    archive_name: str,
+    *,
+    label: str,
+    sealed: bool = False,
+) -> list[zipfile.ZipInfo]:
     infos = zf.infolist()
+    allow_sealed_apk = sealed and label == "APK"
+    seen_sealed_allowed: set[str] = set()
     for info in infos:
         member = info.filename
         parts = [p for p in re.split(r"[\\/]", member) if p]
         has_drive = (len(member) >= 2 and member[1] == ":") or any(":" in p for p in parts[:1])
         if member.startswith("/") or member.startswith("\\") or ".." in parts or has_drive:
             raise RuntimeError(f"Unsafe path in {label} {archive_name}: {member!r}")
+        if allow_sealed_apk and member in _SEALED_APK_ALLOWED_ENTRIES:
+            if member in seen_sealed_allowed:
+                raise RuntimeError(f"Duplicate sealed APK allowlisted entry in {label} {archive_name}: {member!r}")
+            seen_sealed_allowed.add(member)
+            continue
         base = parts[-1].lower() if parts else ""
         if base in _SENSITIVE_FILENAMES or base.endswith(_FORBIDDEN_STAGE_SUFFIXES):
             raise RuntimeError(f"Forbidden secret/key entry in {label} {archive_name}: {member!r}")
@@ -492,13 +551,14 @@ def verify_android_apk_contract(
     expected_version_code: int,
     *,
     require_signature: bool = True,
+    sealed: bool = False,
     aapt2_bin: Path | None = None,
     apksigner_bin: Path | None = None,
 ) -> dict[str, Any]:
     """Verify APK badging (CalVer, versionCode, package, label) and apksigner v2/v3 signature."""
     _assert_no_symlink_parents(apk_path, check_self=True)
     with _open_regular_nofollow(apk_path, mode="rb") as fh, zipfile.ZipFile(fh, "r") as zf:
-        _validate_archive_entries(zf, apk_path.name, label="APK")
+        _validate_archive_entries(zf, apk_path.name, label="APK", sealed=sealed)
 
     aapt2 = aapt2_bin or find_android_build_tool("aapt2")
     badging = subprocess.run(
@@ -711,6 +771,7 @@ def verify_dist_dir(
     *,
     version: str | None = None,
     allow_unsigned_apk: bool = False,
+    sealed: bool = False,
     aapt2_bin: Path | None = None,
     apksigner_bin: Path | None = None,
 ) -> dict[str, Any]:
@@ -749,6 +810,7 @@ def verify_dist_dir(
         eff_ver,
         version_code,
         require_signature=not allow_unsigned_apk,
+        sealed=sealed,
         aapt2_bin=aapt2_bin,
         apksigner_bin=apksigner_bin,
     )
@@ -758,6 +820,7 @@ def verify_dist_dir(
         release_tag=f"v{eff_ver}",
         verify_signatures=False,
         allow_shadow_checksums=False,
+        sealed_apk=sealed,
     )
     if not bundle_report.ok:
         raise RuntimeError("verify_sealed_release failed: " + "; ".join(bundle_report.errors))
@@ -830,6 +893,7 @@ def publish_flat_drive(
     archive_subdir: str = DEFAULT_ARCHIVE_SUBDIR,
     migrate_legacy: bool = False,
     dry_run: bool = False,
+    sealed: bool = False,
     aapt2_bin: Path | None = None,
     apksigner_bin: Path | None = None,
 ) -> dict[str, Any]:
@@ -860,12 +924,17 @@ def publish_flat_drive(
         ver,
         vcode,
         require_signature=True,
+        sealed=sealed,
         aapt2_bin=aapt2_bin,
         apksigner_bin=apksigner_bin,
     )
 
     bundle_report = verify_sealed_release.verify_bundle_directory(
-        dist_dir, release_tag=f"v{ver}", verify_signatures=False, allow_shadow_checksums=False
+        dist_dir,
+        release_tag=f"v{ver}",
+        verify_signatures=False,
+        allow_shadow_checksums=False,
+        sealed_apk=sealed,
     )
     if not bundle_report.ok:
         raise RuntimeError("Pre-upload SHA256SUMS verification failed: " + "; ".join(bundle_report.errors))
@@ -1213,6 +1282,8 @@ def main(argv: list[str] | None = None) -> int:
     p_pre = sub.add_parser("preflight", help="Validate JDK (javac), build-tools, git history, CalVer & signing files")
     p_pre.add_argument("--version", default=None)
     p_pre.add_argument("--baseline-version-code", type=int, default=DEFAULT_BASELINE_VERSION_CODE)
+    p_pre.add_argument("--keystore", type=Path, default=None)
+    p_pre.add_argument("--keystore-pass-file", type=Path, default=None)
     p_pre.add_argument("--skip-signing-check", action="store_true")
     p_pre.add_argument("--json", action="store_true")
 
@@ -1230,6 +1301,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--dist-dir", type=Path, default=DEFAULT_DIST_DIR)
     p_ver.add_argument("--version", default=None)
     p_ver.add_argument("--allow-unsigned-apk", action="store_true")
+    p_ver.add_argument(
+        "--sealed",
+        action="store_true",
+        help="Allow exact owner-sealed APK assets (assets/chaosterm-lock.properties, assets/certs/android-client-mtls.p12) in APKs only",
+    )
     p_ver.add_argument("--json", action="store_true")
 
     p_pub = sub.add_parser("publish-drive", help="Publish flat-latest release to Drive, check --one-way, archive prior")
@@ -1237,6 +1313,11 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--remote", default=DEFAULT_DRIVE_REMOTE)
     p_pub.add_argument("--archive-subdir", default=DEFAULT_ARCHIVE_SUBDIR)
     p_pub.add_argument("--migrate-legacy", action="store_true")
+    p_pub.add_argument(
+        "--sealed",
+        action="store_true",
+        help="Allow exact owner-sealed APK assets (assets/chaosterm-lock.properties, assets/certs/android-client-mtls.p12) in APKs only",
+    )
     p_pub.add_argument("--dry-run", action="store_true")
     p_pub.add_argument("--json", action="store_true")
 
@@ -1262,6 +1343,8 @@ def main(argv: list[str] | None = None) -> int:
                 version=args.version,
                 baseline_version_code=args.baseline_version_code,
                 skip_signing_check=args.skip_signing_check,
+                keystore_path=args.keystore,
+                keystore_pass_file=args.keystore_pass_file,
             )
             _emit(
                 res,
@@ -1289,6 +1372,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.dist_dir,
                 version=args.version,
                 allow_unsigned_apk=args.allow_unsigned_apk,
+                sealed=args.sealed,
             )
             _emit(res, as_json=args.json, summary=f"PASS: verify v{res['version']} ({res['verified_count']} files)")
             return 0
@@ -1300,6 +1384,7 @@ def main(argv: list[str] | None = None) -> int:
                 archive_subdir=args.archive_subdir,
                 migrate_legacy=args.migrate_legacy,
                 dry_run=args.dry_run,
+                sealed=args.sealed,
             )
             _emit(
                 res,

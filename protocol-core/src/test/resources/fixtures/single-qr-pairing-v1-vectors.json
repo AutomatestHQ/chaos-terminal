@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared cross-language chaosterm://pair/v1 golden test vectors consumed by Java SingleQrPairingCodecTest and Swift CaliberAppPairingAndStateTests (#418).",
+  "valid": [
+    {
+      "id": "canonical-dual-pin-lan-relay",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&nextServerSpki=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&clientSpki=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc&slots=chaosterm,chaoscontrol&host=192.0.2.10&port=9443&relay=wss%3A%2F%2Frelay.example.invalid%2Fws",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clientSpki": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "slots": "chaosterm,chaoscontrol",
+      "host": "192.0.2.10",
+      "port": 9443,
+      "relay": "wss://relay.example.invalid/ws"
+    },
+    {
+      "id": "canonical-minimal-lan",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10&port=9443",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "",
+      "clientSpki": "",
+      "slots": "chaosterm",
+      "host": "192.0.2.10",
+      "port": 9443,
+      "relay": ""
+    },
+    {
+      "id": "canonical-uppercase-hex-ipv6",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&nextServerSpki=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&host=%5B%3A%3A1%5D&port=8443",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clientSpki": "",
+      "slots": "chaosterm",
+      "host": "[::1]",
+      "port": 8443,
+      "relay": ""
+    },
+    {
+      "id": "canonical-spki-only-no-host",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&nextServerSpki=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&slots=chaosterm",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clientSpki": "",
+      "slots": "chaosterm",
+      "host": "",
+      "port": 0,
+      "relay": ""
+    },
+    {
+      "id": "canonical-relay-only-wss",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&relay=wss%3A%2F%2Frelay.example.invalid%3A8443%2Fchaosterm%2Fws",
+      "serverSpki": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nextServerSpki": "",
+      "clientSpki": "",
+      "slots": "chaosterm",
+      "host": "",
+      "port": 0,
+      "relay": "wss://relay.example.invalid:8443/chaosterm/ws"
+    }
+  ],
+  "invalid": [
+    {
+      "id": "blank",
+      "uri": ""
+    },
+    {
+      "id": "wrong-scheme-https",
+      "uri": "https://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "wrong-host",
+      "uri": "chaosterm://connect/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "missing-v1-path",
+      "uri": "chaosterm://pair?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10"
+    },
+    {
+      "id": "wrong-version-v2",
+      "uri": "chaosterm://pair/v2?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "legacy-spki-key-only",
+      "uri": "chaosterm://pair?host=192.0.2.10&port=9443&spki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "legacy-spki-on-v1",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&spki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "tls-downgrade-12",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.2&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "missing-tls",
+      "uri": "chaosterm://pair/v1?serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10"
+    },
+    {
+      "id": "bad-server-spki-short",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=deadbeef"
+    },
+    {
+      "id": "bad-next-spki",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&nextServerSpki=zzzz"
+    },
+    {
+      "id": "bad-client-spki",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&clientSpki=1234"
+    },
+    {
+      "id": "duplicate-server-spki",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&serverSpki=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "id": "duplicate-case-variant",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&serverspki=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "id": "secret-token-key",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&token=abc"
+    },
+    {
+      "id": "secret-password-key",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&password=xyz"
+    },
+    {
+      "id": "userinfo-rejected",
+      "uri": "chaosterm://user:pass@pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "id": "fragment-rejected",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#frag"
+    },
+    {
+      "id": "control-char-encoded",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10&name=%1B%5B31mFake"
+    },
+    {
+      "id": "control-char-raw-newline",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10\n&port=9443"
+    },
+    {
+      "id": "port-zero",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&port=0"
+    },
+    {
+      "id": "port-overflow",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&port=99999"
+    },
+    {
+      "id": "port-plus-prefix",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&port=+9443"
+    },
+    {
+      "id": "port-leading-zero",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&port=09443"
+    },
+    {
+      "id": "wildcard-host-ipv4",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=0.0.0.0"
+    },
+    {
+      "id": "wildcard-host-ipv6",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=%5B%3A%3A%5D"
+    },
+    {
+      "id": "host-path-injection",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10%2Fevil"
+    },
+    {
+      "id": "host-with-port",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&host=192.0.2.10%3A8080"
+    },
+    {
+      "id": "insecure-relay-ws",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&relay=ws%3A%2F%2Finsecure.invalid%2Fws"
+    },
+    {
+      "id": "relay-with-userinfo",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&relay=wss%3A%2F%2Fuser%3Apass%40relay.example.invalid%2Fws"
+    },
+    {
+      "id": "bad-slots",
+      "uri": "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&slots=admin"
+    }
+  ]
+}

@@ -5,14 +5,17 @@ import XCTest
 final class CaliberAppPairingAndStateTests: XCTestCase {
     private let sampleSpkiA = String(repeating: "a", count: 64)
     private let sampleSpkiB = String(repeating: "b", count: 64)
+    private let sampleSpkiC = String(repeating: "c", count: 64)
 
     func testPairingUriParserAcceptsValidLanAndRelayAndPersistsToKeychain() throws {
-        let uri = "chaosterm://pair?host=192.168.1.42&port=9443&spki=\(sampleSpkiA)&next_spki=\(sampleSpkiB)&relay=wss://relay.example.invalid/ws&name=DevBox&pref=auto"
+        let uri = "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&nextServerSpki=\(sampleSpkiB)&clientSpki=\(sampleSpkiC)&slots=chaosterm,chaoscontrol&host=192.0.2.42&port=9443&relay=wss://relay.example.invalid/ws&name=DevBox&pref=auto"
         let parsed = try CaliberPairingUriParser.parse(uri)
-        XCTAssertEqual(parsed.lanHost, "192.168.1.42")
+        XCTAssertEqual(parsed.lanHost, "192.0.2.42")
         XCTAssertEqual(parsed.lanPort, 9443)
         XCTAssertEqual(parsed.currentSpkiSha256Hex, sampleSpkiA)
         XCTAssertEqual(parsed.nextSpkiSha256Hex, sampleSpkiB)
+        XCTAssertEqual(parsed.clientSpkiSha256Hex, sampleSpkiC)
+        XCTAssertEqual(parsed.slots, "chaosterm,chaoscontrol")
         XCTAssertEqual(parsed.internetEndpoint, "wss://relay.example.invalid/ws")
         XCTAssertEqual(parsed.displayName, "DevBox")
         XCTAssertEqual(parsed.endpointPreference, .auto)
@@ -32,10 +35,10 @@ final class CaliberAppPairingAndStateTests: XCTestCase {
         XCTAssertEqual(CaliberPairingUriParser.defaultPlaceholderHost, "192.0.2.10")
         XCTAssertEqual(
             CaliberPairingUriParser.defaultPlaceholderUri,
-            "chaosterm://pair?host=192.0.2.10&port=9443&spki=..."
+            "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&host=192.0.2.10&port=9443"
         )
         let samplePlaceholderUri =
-            "chaosterm://pair?host=\(CaliberPairingUriParser.defaultPlaceholderHost)&port=\(CaliberPairingUriParser.defaultLanPort)&spki=\(sampleSpkiA)"
+            "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&host=\(CaliberPairingUriParser.defaultPlaceholderHost)&port=\(CaliberPairingUriParser.defaultLanPort)"
         let parsed = try CaliberPairingUriParser.parse(samplePlaceholderUri)
         XCTAssertEqual(parsed.lanHost, "192.0.2.10")
         XCTAssertEqual(parsed.lanPort, 9443)
@@ -51,6 +54,10 @@ final class CaliberAppPairingAndStateTests: XCTestCase {
             appSwiftText.contains("CaliberPairingUriParser.defaultPlaceholderUri"),
             "ChaosTerminalApp.swift must use CaliberPairingUriParser.defaultPlaceholderUri"
         )
+        XCTAssertTrue(
+            appSwiftText.contains("chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."),
+            "ChaosTerminalApp.swift error string must cite canonical chaosterm://pair/v1 format"
+        )
         let rfc1918Pattern = #"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"#
         XCTAssertNil(
             appSwiftText.range(of: rfc1918Pattern, options: .regularExpression),
@@ -60,21 +67,77 @@ final class CaliberAppPairingAndStateTests: XCTestCase {
 
     func testPairingUriParserRejectsUnsafeAndPercentEncodedControlInputs() {
         XCTAssertThrowsError(try CaliberPairingUriParser.parse(""))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("https://pair?host=1.2.3.4&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&port=99999&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&port=+9443&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=deadbeef"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&relay=ws://insecure.invalid/ws"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&relay=wss://user:pass@example.com/ws"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4/evil&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4:8080&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=[::1]evil&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=a:b:c&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&name=%1B%5B31mFake"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki=\(sampleSpkiA)&spki=\(sampleSpkiB)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4&spki&spki=\(sampleSpkiA)"))
-        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=1.2.3.4\n&spki=\(sampleSpkiA)"))
-        XCTAssertNoThrow(try CaliberPairingUriParser.parse("chaosterm://pair?host=[::1]&port=9443&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("https://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair?host=192.0.2.10&port=9443&spki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.2&host=192.0.2.10&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&port=99999&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&port=+9443&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=deadbeef"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=\(sampleSpkiA)&relay=ws://insecure.invalid/ws"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=\(sampleSpkiA)&relay=wss://user:pass@example.com/ws"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10/evil&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10:8080&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=[::1]evil&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=a:b:c&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=\(sampleSpkiA)&name=%1B%5B31mFake"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki=\(sampleSpkiA)&serverSpki=\(sampleSpkiB)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10&serverSpki&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=192.0.2.10\n&serverSpki=\(sampleSpkiA)"))
+        XCTAssertThrowsError(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&token=secret"))
+        XCTAssertNoThrow(try CaliberPairingUriParser.parse("chaosterm://pair/v1?tls=TLSv1.3&host=[::1]&port=9443&serverSpki=\(sampleSpkiA)"))
+    }
+
+    func testSharedCrossLanguageGoldenVectorsMatchJavaCodec() throws {
+        let testFileUrl = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFileUrl
+            .deletingLastPathComponent() // CaliberTerminalKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // CaliberTerminalKit
+            .deletingLastPathComponent() // apple-client
+            .deletingLastPathComponent() // repo root
+        let fixtureUrl = repoRoot.appendingPathComponent(
+            "protocol-core/src/test/resources/fixtures/single-qr-pairing-v1-vectors.json"
+        )
+        let data = try Data(contentsOf: fixtureUrl)
+        let obj = try JSONSerialization.jsonObject(with: data, options: [])
+        guard let root = obj as? [String: Any],
+              let valid = root["valid"] as? [[String: Any]],
+              let invalid = root["invalid"] as? [[String: Any]]
+        else {
+            return XCTFail("Failed to decode shared single-qr-pairing-v1-vectors.json")
+        }
+        XCTAssertFalse(valid.isEmpty)
+        XCTAssertFalse(invalid.isEmpty)
+
+        for vec in valid {
+            let id = vec["id"] as? String ?? "<unknown>"
+            let uri = try XCTUnwrap(vec["uri"] as? String, "Missing uri for \(id)")
+            let parsed = try CaliberPairingUriParser.parse(uri)
+            XCTAssertEqual(parsed.currentSpkiSha256Hex, vec["serverSpki"] as? String, "serverSpki mismatch for \(id)")
+            let expectedNext = (vec["nextServerSpki"] as? String ?? "")
+            XCTAssertEqual(parsed.nextSpkiSha256Hex ?? "", expectedNext, "nextServerSpki mismatch for \(id)")
+            let expectedClient = (vec["clientSpki"] as? String ?? "")
+            XCTAssertEqual(parsed.clientSpkiSha256Hex ?? "", expectedClient, "clientSpki mismatch for \(id)")
+            XCTAssertEqual(parsed.slots, vec["slots"] as? String, "slots mismatch for \(id)")
+            XCTAssertEqual(parsed.lanHost, vec["host"] as? String, "host mismatch for \(id)")
+            let expectedPort = (vec["port"] as? NSNumber)?.intValue ?? 0
+            XCTAssertEqual(
+                parsed.lanPort,
+                expectedPort > 0 ? expectedPort : CaliberPairingUriParser.defaultLanPort,
+                "port mismatch for \(id)"
+            )
+            let expectedRelay = (vec["relay"] as? String ?? "")
+            XCTAssertEqual(parsed.internetEndpoint ?? "", expectedRelay, "relay mismatch for \(id)")
+        }
+
+        for vec in invalid {
+            let id = vec["id"] as? String ?? "<unknown>"
+            let uri = try XCTUnwrap(vec["uri"] as? String, "Missing uri for \(id)")
+            XCTAssertThrowsError(
+                try CaliberPairingUriParser.parse(uri),
+                "Invalid golden vector must fail closed: \(id)"
+            )
+        }
     }
 
     func testSudoGuardDefaultsOffAndDisablesOnWindows() {

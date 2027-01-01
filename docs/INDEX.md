@@ -29,5 +29,5 @@
   [symbol-l](brand/symbol-light.svg), [favicon](brand/favicon.svg),
   [favicon-d](brand/favicon-dark.svg)
 - Media: [heroes](../README.md), [android-gif](media/android-demo.gif),
-  [android-png](media/android-preview.png), [ios-gif](media/ios-demo.gif), [ios-png](media/ios-preview.png),
+  [android-png](media/android-preview.png), [ios-gif](media/ios-demo.gif) (UI Preview), [ios-png](media/ios-preview.png) (UI Preview),
   [arch-svg](assets/chaos-terminal-architecture.svg), [hero-svg](assets/chaos-terminal-hero.svg)

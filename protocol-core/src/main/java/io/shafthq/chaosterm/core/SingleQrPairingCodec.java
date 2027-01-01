@@ -6,14 +6,17 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
- * Dual-pin Single-QR mTLS 1.3 + SPKI pairing URI codec shared by the workstation generator and
- * Android intake. Fail-closed: rejects unknown schemes, non-TLSv1.3 transports, malformed pins,
+ * Dual-pin Single-QR mTLS 1.3 + SPKI pairing URI codec shared by the workstation generator,
+ * Android intake, and iOS CaliberTerminalKit client. Fail-closed: rejects unknown schemes,
+ * non-TLSv1.3 transports, malformed pins, fragments, userinfo, control chars, insecure relays,
  * and any secret/token query keys.
  */
 public final class SingleQrPairingCodec {
@@ -24,6 +27,7 @@ public final class SingleQrPairingCodec {
     public static final String TLS_PROTOCOL = PinnedMtlsFactory.TLS_PROTOCOL;
 
     private static final int SPKI_HEX_LEN = 64;
+    private static final int MAX_URI_CHARS = 2048;
 
     private SingleQrPairingCodec() {}
 
@@ -33,13 +37,24 @@ public final class SingleQrPairingCodec {
             String clientSpkiSha256Hex,
             String slots,
             String host,
-            int port) {
+            int port,
+            String relay) {
         public Payload(
                 String serverSpkiSha256Hex,
                 String nextServerSpkiSha256Hex,
                 String clientSpkiSha256Hex,
                 String slots) {
-            this(serverSpkiSha256Hex, nextServerSpkiSha256Hex, clientSpkiSha256Hex, slots, "", 0);
+            this(serverSpkiSha256Hex, nextServerSpkiSha256Hex, clientSpkiSha256Hex, slots, "", 0, "");
+        }
+
+        public Payload(
+                String serverSpkiSha256Hex,
+                String nextServerSpkiSha256Hex,
+                String clientSpkiSha256Hex,
+                String slots,
+                String host,
+                int port) {
+            this(serverSpkiSha256Hex, nextServerSpkiSha256Hex, clientSpkiSha256Hex, slots, host, port, "");
         }
     }
 
@@ -51,6 +66,7 @@ public final class SingleQrPairingCodec {
         String slots = normalizeSlots(payload.slots());
         String host = optionalHost(payload.host());
         int port = optionalPort(payload.port());
+        String relay = optionalRelay(payload.relay());
         StringBuilder sb = new StringBuilder(192);
         sb.append(SCHEME).append("://").append(HOST).append(PATH);
         sb.append("?tls=").append(TLS_PROTOCOL);
@@ -68,6 +84,9 @@ public final class SingleQrPairingCodec {
         if (port > 0) {
             sb.append("&port=").append(port);
         }
+        if (!relay.isEmpty()) {
+            sb.append("&relay=").append(urlEncode(relay));
+        }
         return sb.toString();
     }
 
@@ -75,15 +94,25 @@ public final class SingleQrPairingCodec {
         if (raw == null || raw.trim().isEmpty()) {
             throw new IllegalArgumentException("pairing URI must not be blank");
         }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_URI_CHARS) {
+            throw new IllegalArgumentException("pairing URI exceeds max length");
+        }
+        if (hasControlChars(trimmed)) {
+            throw new IllegalArgumentException("pairing URI must not contain control characters");
+        }
         URI uri;
         try {
-            uri = URI.create(raw.trim());
+            uri = URI.create(trimmed);
         } catch (IllegalArgumentException ex) {
             throw new IllegalArgumentException("pairing URI is malformed");
         }
         if (!SCHEME.equalsIgnoreCase(uri.getScheme())
                 || !HOST.equalsIgnoreCase(uri.getHost())
-                || !PATH.equals(uri.getPath())) {
+                || !PATH.equals(uri.getPath())
+                || uri.getRawUserInfo() != null
+                || uri.getRawFragment() != null
+                || uri.getPort() != -1) {
             throw new IllegalArgumentException("pairing URI must be chaosterm://pair/v1");
         }
         Map<String, String> query = parseQuery(uri.getRawQuery());
@@ -98,7 +127,8 @@ public final class SingleQrPairingCodec {
         String slots = normalizeSlots(query.get("slots"));
         String host = optionalHost(query.get("host"));
         int port = query.containsKey("port") ? requirePort(query.get("port")) : 0;
-        return new Payload(server, next, client, slots, host, port);
+        String relay = optionalRelay(query.get("relay"));
+        return new Payload(server, next, client, slots, host, port, relay);
     }
 
     public static boolean acceptsPinnedServerSpki(Payload payload, String currentlyPinnedSpkiHex) {
@@ -113,6 +143,7 @@ public final class SingleQrPairingCodec {
 
     private static Map<String, String> parseQuery(String rawQuery) {
         Map<String, String> out = new LinkedHashMap<>();
+        Set<String> seenLower = new HashSet<>();
         if (rawQuery == null || rawQuery.isEmpty()) {
             return out;
         }
@@ -123,7 +154,11 @@ public final class SingleQrPairingCodec {
             int eq = part.indexOf('=');
             String key = urlDecode(eq < 0 ? part : part.substring(0, eq));
             String value = eq < 0 ? "" : urlDecode(part.substring(eq + 1));
-            if (out.containsKey(key)) {
+            if (hasControlChars(key) || hasControlChars(value)) {
+                throw new IllegalArgumentException("pairing URI query must not contain control characters");
+            }
+            String lowerKey = key.toLowerCase(Locale.ROOT);
+            if (!seenLower.add(lowerKey)) {
                 throw new IllegalArgumentException("duplicate pairing URI query key");
             }
             out.put(key, value);
@@ -175,19 +210,96 @@ public final class SingleQrPairingCodec {
             return "";
         }
         String host = raw.trim();
-        if (host.length() > 253) {
-            throw new IllegalArgumentException("pairing URI host is too long");
+        if (host.length() > 253 || hasControlChars(host)) {
+            throw new IllegalArgumentException("pairing URI host is malformed");
         }
         if (isWildcardHost(host)) {
             throw new IllegalArgumentException("pairing URI host must be a reachable address");
         }
+        if (host.startsWith("[") || host.endsWith("]")) {
+            if (!host.startsWith("[") || !host.endsWith("]") || host.length() < 4) {
+                throw new IllegalArgumentException("pairing URI IPv6 host is malformed");
+            }
+            String inner = host.substring(1, host.length() - 1);
+            if (inner.indexOf(':') < 0) {
+                throw new IllegalArgumentException("pairing URI IPv6 host is malformed");
+            }
+            for (int i = 0; i < inner.length(); i++) {
+                char c = inner.charAt(i);
+                boolean ok = (c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F')
+                        || c == ':'
+                        || c == '.';
+                if (!ok) {
+                    throw new IllegalArgumentException("pairing URI IPv6 host is malformed");
+                }
+            }
+            return host;
+        }
+        if (host.startsWith("-")
+                || host.endsWith("-")
+                || host.startsWith(".")
+                || host.endsWith(".")
+                || host.contains("..")) {
+            throw new IllegalArgumentException("pairing URI host is malformed");
+        }
         for (int i = 0; i < host.length(); i++) {
             char c = host.charAt(i);
-            if (c <= 0x20 || c >= 0x7F || c == '/' || c == '?' || c == '#' || c == '@') {
+            boolean ok = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || c == '.'
+                    || c == '-';
+            if (!ok) {
                 throw new IllegalArgumentException("pairing URI host is malformed");
             }
         }
         return host;
+    }
+
+    private static String optionalRelay(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        String relay = raw.trim();
+        if (hasControlChars(relay)) {
+            throw new IllegalArgumentException("pairing URI relay contains control characters");
+        }
+        for (int i = 0; i < relay.length(); i++) {
+            if (Character.isWhitespace(relay.charAt(i))) {
+                throw new IllegalArgumentException("pairing URI relay must not contain whitespace");
+            }
+        }
+        URI relayUri;
+        try {
+            relayUri = URI.create(relay);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("pairing URI relay is malformed");
+        }
+        if (!"wss".equalsIgnoreCase(relayUri.getScheme())
+                || relayUri.getRawUserInfo() != null
+                || relayUri.getRawFragment() != null
+                || relayUri.getHost() == null
+                || relayUri.getHost().isEmpty()) {
+            throw new IllegalArgumentException("pairing URI relay must be wss:// without userinfo or fragment");
+        }
+        optionalHost(relayUri.getHost());
+        int relayPort = relayUri.getPort();
+        if (relayPort != -1 && (relayPort < 1 || relayPort > 65535)) {
+            throw new IllegalArgumentException("pairing URI relay port must be in 1..65535");
+        }
+        return relay;
+    }
+
+    private static boolean hasControlChars(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c <= 0x1F || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isWildcardHost(String host) {
@@ -259,11 +371,21 @@ public final class SingleQrPairingCodec {
     }
 
     private static int requirePort(String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
+        if (raw == null || raw.isEmpty()) {
             throw new IllegalArgumentException("pairing URI port is malformed");
         }
+        char first = raw.charAt(0);
+        if (first < '1' || first > '9') {
+            throw new IllegalArgumentException("pairing URI port must be canonical positive integer in 1..65535");
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new IllegalArgumentException("pairing URI port is malformed");
+            }
+        }
         try {
-            int port = Integer.parseInt(raw.trim());
+            int port = Integer.parseInt(raw);
             if (port < 1 || port > 65535) {
                 throw new IllegalArgumentException("pairing URI port must be in 1..65535");
             }

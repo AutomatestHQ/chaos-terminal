@@ -350,7 +350,10 @@ public final class Pdca1ServerEngineTest {
         Path wtA = Files.createDirectories(root.resolve("wt"));
         Path wtA2 = Files.createDirectories(root.resolve("wt2"));
         Path wtB = Files.createDirectories(root.resolve("sibling"));
-        try (PtySessionManager mgr = new PtySessionManager(false, null, "headless")) {
+        String wtSocket =
+                "chaosterm-test-pdca1-wt-"
+                        + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        try (PtySessionManager mgr = new PtySessionManager(false, wtSocket, "headless")) {
             SessionSummary sA = mgr.startSession("wt-a", wtA.toString(), 80, 24, "/bin/sh");
             SessionSummary sA2 = mgr.startSession("wt-a2", wtA2.toString(), 80, 24, "/bin/sh");
             SessionSummary sB = mgr.startSession("wt-b", wtB.toString(), 80, 24, "/bin/sh");

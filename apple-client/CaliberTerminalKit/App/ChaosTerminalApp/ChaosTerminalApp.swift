@@ -166,7 +166,7 @@ final class ChaosTerminalAppModel: ObservableObject {
                 pairingErrorMessage = "Unable to persist host profile to Keychain."
             }
         } catch {
-            pairingErrorMessage = "Invalid Single-QR pairing URI. Expected chaosterm://pair?host=...&spki=<64-hex>."
+            pairingErrorMessage = "Invalid Single-QR pairing URI. Expected chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."
         }
     }
 
@@ -499,7 +499,7 @@ struct ChaosTerminalRootView: View {
                     }
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Paste a chaosterm://pair URI from your workstation daemon.")
+                        Text("Paste a chaosterm://pair/v1 URI from your workstation daemon.")
                             .font(.system(size: 13))
                             .foregroundStyle(pal.muted)
                         pairingUriField(pal: pal)

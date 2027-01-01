@@ -56,6 +56,13 @@ FORBIDDEN_ARCHIVE_ENTRY_NAMES: frozenset[str] = frozenset(
 
 FORBIDDEN_ARCHIVE_SUFFIXES: tuple[str, ...] = (".p12", ".pfx", ".jks", ".keystore", ".pem")
 
+SEALED_APK_ALLOWED_ENTRIES: frozenset[str] = frozenset(
+    {
+        "assets/chaosterm-lock.properties",
+        "assets/certs/android-client-mtls.p12",
+    }
+)
+
 REQUIRED_DAEMON_BRIDGES: frozenset[str] = frozenset(
     {
         "bridges/windows_conpty_bridge.ps1",
@@ -165,9 +172,21 @@ def compute_file_sha256(path: Path) -> tuple[str, int]:
     return hasher.hexdigest(), total
 
 
-def _check_zip_entries_clean(zf: zipfile.ZipFile, label: str) -> list[str]:
+def _check_zip_entries_clean(
+    zf: zipfile.ZipFile,
+    label: str,
+    *,
+    allow_sealed_apk_entries: bool = False,
+) -> list[str]:
     errors: list[str] = []
+    seen_sealed_allowed: set[str] = set()
     for info in zf.infolist():
+        if allow_sealed_apk_entries and info.filename in SEALED_APK_ALLOWED_ENTRIES:
+            if info.filename in seen_sealed_allowed:
+                errors.append(f"{label}: archive contains duplicate sealed APK entry {info.filename!r}")
+            else:
+                seen_sealed_allowed.add(info.filename)
+            continue
         lower_name = info.filename.lower().replace("\\", "/")
         parts = PurePosixPath(lower_name).parts
         base_name = PurePosixPath(lower_name).name
@@ -188,6 +207,7 @@ def _verify_archive_artifact(
     artifact_path: Path,
     *,
     verify_signatures: bool = False,
+    sealed_apk: bool = False,
 ) -> tuple[str, bool | None, list[str]]:
     """Inspect `.jar`, `.apk`, or `.zip` release artifacts for structure, purity, and optional signature."""
     suffix = artifact_path.suffix.lower()
@@ -203,7 +223,13 @@ def _verify_archive_artifact(
             if bad_member is not None:
                 errors.append(f"{artifact_path.name}: corrupt ZIP member {bad_member!r}")
             names = set(zf.namelist())
-            errors.extend(_check_zip_entries_clean(zf, artifact_path.name))
+            errors.extend(
+                _check_zip_entries_clean(
+                    zf,
+                    artifact_path.name,
+                    allow_sealed_apk_entries=(sealed_apk and suffix == ".apk"),
+                )
+            )
 
             if suffix == ".jar":
                 missing_bridges = sorted(REQUIRED_DAEMON_BRIDGES - names)
@@ -319,6 +345,7 @@ def verify_bundle_directory(
     allow_shadow_checksums: bool = False,
     rclone_lsjson_path: Path | None = None,
     apply_prune: bool = False,
+    sealed_apk: bool = False,
 ) -> BundleVerificationReport:
     """
     Verify a local sealed release directory (and optional `rclone lsjson` Drive inventory)
@@ -423,7 +450,7 @@ def verify_bundle_directory(
             )
 
         kind, sig_ok, archive_errors = _verify_archive_artifact(
-            target_path, verify_signatures=verify_signatures
+            target_path, verify_signatures=verify_signatures, sealed_apk=sealed_apk
         )
         item_errors.extend(archive_errors)
         report.errors.extend(item_errors)
@@ -530,6 +557,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Delete verified stale/shadow files inside --bundle-dir (never deletes protected signing/seal assets).",
     )
     parser.add_argument(
+        "--sealed",
+        action="store_true",
+        help="Allow exact owner-sealed APK entries (assets/chaosterm-lock.properties, assets/certs/android-client-mtls.p12) inside APKs only.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print structured verification report as JSON.",
@@ -548,6 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_shadow_checksums=args.allow_shadow_checksums,
         rclone_lsjson_path=args.rclone_lsjson,
         apply_prune=args.apply_prune,
+        sealed_apk=args.sealed,
     )
 
     if args.json:

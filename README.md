@@ -8,13 +8,13 @@
 
 <p align="center">
   <strong>Hardware-locked mobile &amp; workstation terminal multiplexer.</strong><br>
-  Pairs Android and iOS directly to Linux, macOS, and Windows over SPKI-pinned TLS 1.3 mTLS, OIDC PKCE, and E2EE relays with zero third-party Android AARs.
+  Pairs Android directly to Linux, macOS, and Windows over SPKI-pinned TLS 1.3 mTLS, OIDC PKCE, and E2EE relays with zero third-party Android AARs (iOS client is currently a **UI Preview** pending live TLS 1.3 transport, [#419](https://github.com/AutomatestHQ/chaos-terminal/issues/419)).
 </p>
 
 <p align="center">
   <a href="https://github.com/AutomatestHQ/chaos-terminal/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AutomatestHQ/chaos-terminal/ci.yml?branch=main&style=flat-square&labelColor=0F172A&label=ci" alt="CI"></a>
   <a href="https://docs.automatest.org/"><img src="https://img.shields.io/badge/docs-docs.automatest.org-C4162A?style=flat-square&labelColor=0F172A" alt="Docs"></a>
-  <a href="#cross-os-workstation--privilege-model"><img src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS%20%C2%B7%20Win%20%C2%B7%20iOS%20%C2%B7%20Android-526378?style=flat-square&labelColor=0F172A" alt="Platform"></a>
+  <a href="#cross-os-workstation--privilege-model"><img src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20macOS%20%C2%B7%20Win%20%C2%B7%20Android%20%C2%B7%20iOS%20%28UI%20Preview%29-526378?style=flat-square&labelColor=0F172A" alt="Platform"></a>
   <a href="https://www.automatest.org/"><img src="https://img.shields.io/badge/ecosystem-Automatest-00335C?style=flat-square&labelColor=0F172A" alt="Automatest Ecosystem"></a>
 </p>
 
@@ -43,7 +43,7 @@ git clone https://github.com/AutomatestHQ/chaos-terminal.git; if ($?) { .\chaos-
 
 </details>
 
-> Direct Python 3 entry point: `python3 scripts/install_and_sign.py` (add `--choice 5 --non-interactive --dry-run` to preview with redacted `xtool auth status` and non-blocking `xtool devices --no-wait`). Prebuilt unsigned CalVer iOS `.ipa` releases install via `xtool auth && xtool install` with no `Xcode.xip` required.
+> Direct Python 3 entry point: `python3 scripts/install_and_sign.py` (add `--choice 5 --non-interactive --dry-run` to preview with redacted `xtool auth status` and non-blocking `xtool devices --no-wait`). Prebuilt unsigned CalVer iOS `.ipa` releases (**UI Preview** — no live daemon TLS 1.3 transport yet; see [#418](https://github.com/AutomatestHQ/chaos-terminal/issues/418) and [#419](https://github.com/AutomatestHQ/chaos-terminal/issues/419)) install via `xtool auth && xtool install` with no `Xcode.xip` required (if `xtool auth` hits Apple error `-20970`, see upstream `xtool-org/xtool#566`).
 
 ### Agentic (1-liner)
 
@@ -71,7 +71,7 @@ A single Java 17 shaded daemon (`chaos-terminal-daemon.jar`) serves Linux, macOS
 | **macOS** | Homebrew / `/usr/local` `tmux` + `posix_pty_bridge.py` | BSD `arp -an` (`MacNormalizer.java`) + `IOPlatformUUID` | `LaunchAgents` (`org.automatest.chaos-terminal.plist`, `Umask=63`) | Supported (default **OFF** via `0700` `PATH` + shell rc guard) |
 | **Windows** | PowerShell / `cmd.exe` PTY + `windows_desktop_attach.ps1` | `arp -a` IPv4 neighbor parser + `MachineGuid` registry anchor | `schtasks` (`ChaosTerminalDaemon`, `/SC ONLOGON /RL LIMITED`) | Gracefully disabled (`Not supported on connected host OS (Windows)`) |
 | **Android (API 29..35)** | Pure-Java zero-AAR client (signed CalVer APK) | StrongBox / TEE Keystore + OIDC PKCE S256 | Foreground watch service (`TerminalWatchService.java`) | Frozen `package="io.shafthq.chaosterm.android"` for zero-relogin upgrades |
-| **iOS (`xtool` + SwiftPM)** | Native SwiftUI `ChaosTerminalApp` on `CaliberTerminalKit` | Apple Keychain (`AfterFirstUnlockThisDeviceOnly`) + Leaf SPKI TLS 1.3 | `BGAppRefreshTask` (`io.shafthq.chaosterm.apple.refresh`) | Zero-secret `macos-15` unsigned `.ipa` installed via `xtool auth && xtool install` |
+| **iOS (`xtool` + SwiftPM, UI Preview)** | Native SwiftUI `ChaosTerminalApp` on `CaliberTerminalKit` (**UI Preview** — no live daemon TLS 1.3 transport yet; see [#419](https://github.com/AutomatestHQ/chaos-terminal/issues/419)) | Apple Keychain (`AfterFirstUnlockThisDeviceOnly`) + `chaosterm://pair/v1` SPKI parser | `BGAppRefreshTask` (`io.shafthq.chaosterm.apple.refresh`) | Zero-secret `macos-15` unsigned `.ipa` installed via `xtool auth && xtool install` (UI Preview) |
 
 ## 4-Gate Zero-Trust Architecture
 

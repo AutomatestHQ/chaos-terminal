@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a reproducible defect in ChaosTerminal (android-app, protocol-core, or chaos-server)
+description: Report a reproducible defect in ChaosTerminal (android-app, apple-client, protocol-core, or chaos-server)
 title: "fix: "
 labels: ["bug"]
 body:
@@ -14,6 +14,7 @@ body:
       description: Select the primary module or subsystem matching `.github/issue-taxonomy.json`.
       options:
         - "area:android"
+        - "area:ios"
         - "area:protocol-core"
         - "area:server"
         - "accessibility"

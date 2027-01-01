@@ -275,6 +275,36 @@ class VerifySealedReleaseTests(unittest.TestCase):
             self.assertFalse(rep_leak.ok)
             self.assertGreaterEqual(len(rep_leak.errors), 2)
 
+    def test_sealed_apk_allowlist_permits_exact_apk_entries_only_and_still_rejects_jar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp).resolve()
+            apk_path = bundle / "chaos-terminal-v4.20270101.8.apk"
+            with zipfile.ZipFile(apk_path, "w") as zf:
+                zf.writestr("AndroidManifest.xml", "<manifest/>")
+                zf.writestr("classes.dex", b"dex\n035\x00FAKE")
+                zf.writestr("assets/chaosterm-lock.properties", "KEY=VAL\n")
+                zf.writestr("assets/certs/android-client-mtls.p12", b"P12")
+            apk_sha = hashlib.sha256(apk_path.read_bytes()).hexdigest()
+            (bundle / "SHA256SUMS.txt").write_text(f"{apk_sha}  {apk_path.name}\n", encoding="utf-8")
+
+            self.assertFalse(vsr.verify_bundle_directory(bundle, sealed_apk=False).ok)
+            self.assertTrue(vsr.verify_bundle_directory(bundle, sealed_apk=True).ok)
+
+            # Daemon JAR with identical paths MUST still fail even when sealed_apk=True
+            jar_path = bundle / "chaos-terminal-daemon-v4.20270101.8.jar"
+            with zipfile.ZipFile(jar_path, "w") as zf:
+                for bridge in sorted(vsr.REQUIRED_DAEMON_BRIDGES):
+                    zf.writestr(bridge, "# stub\n")
+                zf.writestr("assets/chaosterm-lock.properties", "KEY=VAL\n")
+            jar_sha = hashlib.sha256(jar_path.read_bytes()).hexdigest()
+            (bundle / "SHA256SUMS.txt").write_text(
+                f"{apk_sha}  {apk_path.name}\n{jar_sha}  {jar_path.name}\n",
+                encoding="utf-8",
+            )
+            rep = vsr.verify_bundle_directory(bundle, sealed_apk=True)
+            self.assertFalse(rep.ok)
+            self.assertTrue(any(jar_path.name in e for e in rep.errors), rep.errors)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

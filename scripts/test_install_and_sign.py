@@ -264,6 +264,9 @@ class InstallAndSignTests(unittest.TestCase):
     def test_readme_and_agentic_prompt_parity(self) -> None:
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         agentic = (REPO_ROOT / "docs" / "setup" / "AGENTIC-SETUP-PROMPT.md").read_text(encoding="utf-8")
+        index_md = (REPO_ROOT / "docs" / "INDEX.md").read_text(encoding="utf-8")
+        bug_tpl = (REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text(encoding="utf-8")
+        taxonomy = json.loads((REPO_ROOT / ".github" / "issue-taxonomy.json").read_text(encoding="utf-8"))
 
         self.assertIn("scripts/install_companion_and_mobile.sh", readme)
         self.assertIn("scripts\\install_companion_and_mobile.ps1", readme)
@@ -272,6 +275,9 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertIn("### Agentic (1-liner)", readme)
         self.assertIn("xtool devices --no-wait", readme)
         self.assertIn("no `Xcode.xip` required", readme)
+        self.assertIn("UI Preview", readme)
+        self.assertIn("-20970", readme)
+        self.assertIn("xtool-org/xtool#566", readme)
 
         self.assertIn("scripts/install_and_sign.py --dry-run", agentic)
         self.assertIn("xtool devices --no-wait", agentic)
@@ -279,6 +285,42 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertIn("usbipd-win", agentic)
         self.assertIn("usbmuxd", agentic)
         self.assertIn("android-app/build/standalone/chaosterm-android-release-signed.apk", agentic)
+        self.assertIn("[3] Signed iOS IPA (UI Preview)", agentic)
+        self.assertIn("UI Preview", agentic)
+        self.assertIn("-20970", agentic)
+        self.assertIn("xtool-org/xtool#566", agentic)
+        self.assertIn("#418", agentic)
+        self.assertIn("#419", agentic)
+
+        self.assertIn("(UI Preview)", index_md)
+        self.assertIn('"area:ios"', bug_tpl)
+        taxonomy_names = {entry["name"] for entry in taxonomy.get("labels", [])}
+        self.assertIn("area:ios", taxonomy_names)
+
+    def test_ios_ui_preview_menu_label_stdout_warning_and_xtool_20970_guidance(self) -> None:
+        self.assertEqual(installer.CHOICE_LABELS["3"], "Signed iOS IPA (UI Preview)")
+        for choice in ("3", "5"):
+            with self.subTest(choice=choice):
+                buf = io.StringIO()
+                with mock.patch("sys.stdout", buf):
+                    rc = installer.main(
+                        ["--choice", choice, "--non-interactive", "--dry-run", "--platform", "linux"],
+                        which_fn=lambda _name: None,
+                    )
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("UI Preview", out)
+                self.assertIn("-20970", out)
+                self.assertIn("xtool-org/xtool#566", out)
+
+        buf_non_ios = io.StringIO()
+        with mock.patch("sys.stdout", buf_non_ios):
+            rc = installer.main(
+                ["--choice", "4", "--non-interactive", "--dry-run", "--platform", "linux"],
+                which_fn=lambda _name: None,
+            )
+        self.assertEqual(rc, 0)
+        self.assertNotIn("UI Preview", buf_non_ios.getvalue())
 
 
 if __name__ == "__main__":
