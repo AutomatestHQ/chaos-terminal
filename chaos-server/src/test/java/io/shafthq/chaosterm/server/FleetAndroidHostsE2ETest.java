@@ -1010,6 +1010,25 @@ public final class FleetAndroidHostsE2ETest {
                 WsEnvelope commitAck = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-end");
                 Assertions.assertThat(commitAck.data()).contains(FilePasteWireProtocol.PHASE_COMMITTED);
 
+                // 5. Fail closed when injectToPty=true or TARGET_CWD is requested on a remote Android session
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-bad-inject", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                "tx-fleet-inject", "batch-fleet-2", 0, 1, "bad.log",
+                                "text/plain", 16, FilePasteWireProtocol.TARGET_STAGE, true),
+                        null));
+                WsEnvelope badInject = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-bad-inject");
+                Assertions.assertThat(badInject.data()).contains("UNSUPPORTED_REMOTE_PASTE");
+
+                writeEnvelope(out, WsEnvelope.filePaste(
+                        "fp-bad-cwd", sid,
+                        FilePasteWireProtocol.encodeBegin(
+                                "tx-fleet-cwd", "batch-fleet-3", 0, 1, "bad2.log",
+                                "text/plain", 16, FilePasteWireProtocol.TARGET_CWD, false),
+                        null));
+                WsEnvelope badCwd = awaitFrameWithRequestId(in, WsEnvelope.TYPE_FILE_PASTE, "fp-bad-cwd");
+                Assertions.assertThat(badCwd.data()).contains("UNSUPPORTED_REMOTE_PASTE");
+
                 // Cleanup remote Android session cleanly
                 writeEnvelope(out, WsEnvelope.sessionStop("e2e-stop", sid, false));
                 awaitFrameWithRequestId(in, WsEnvelope.TYPE_SESSION_LIST, "e2e-stop");

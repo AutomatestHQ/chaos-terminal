@@ -3,6 +3,7 @@ package io.shafthq.chaosterm.server;
 import io.shafthq.chaosterm.core.AguiInterruptEnvelope;
 import io.shafthq.chaosterm.core.ClockSkewValidator;
 import io.shafthq.chaosterm.core.EmergencyStopFrames;
+import io.shafthq.chaosterm.core.FilePasteWireProtocol;
 import io.shafthq.chaosterm.core.FleetHostPeerContract;
 import io.shafthq.chaosterm.core.LockHashEngine;
 import io.shafthq.chaosterm.core.PinnedEcdhE2eeChannel;
@@ -269,8 +270,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     @Override
                     public void injectInput(String sessionId, byte[] utf8Bytes) throws IOException {
                         if (androidFleetHostBridge.hasActiveSession(sessionId)) {
-                            androidFleetHostBridge.sendInput(sessionId, utf8Bytes);
-                            return;
+                            throw new IOException(
+                                    "Host-local file path injection is unsupported on remote Android sessions");
                         }
                         ptyManager.sendInput(sessionId, utf8Bytes);
                     }
@@ -1038,8 +1039,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     public void setAndroidFleetHostBridge(AndroidFleetHostBridge bridge) {
         this.androidFleetHostBridge.setOnAdbRefreshComplete(null);
         AndroidFleetHostBridge next = (bridge == null) ? new AndroidFleetHostBridge() : bridge;
-        next.setOnAdbRefreshComplete(this::broadcastFleetHostsSnapshot);
         this.androidFleetHostBridge = next;
+        if (!closed.get()) {
+            next.setOnAdbRefreshComplete(this::broadcastFleetHostsSnapshot);
+            if (closed.get()) {
+                next.setOnAdbRefreshComplete(null);
+            }
+        }
     }
 
     public void setWakeOnReconnectEnabled(boolean enabled) {
@@ -1320,6 +1326,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
     }
 
     public void broadcastFleetHostsSnapshot() {
+        if (closed.get()) {
+            return;
+        }
         String snapshotJson = FleetHostPeerContract.encodeSnapshot(currentFleetHostPeersSnapshot());
         broadcastToAuthenticated(WsEnvelope.fleetHostsSnapshot(null, snapshotJson));
     }
@@ -3012,6 +3021,9 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                             } finally {
                                 remoteExitHandledOnThread.remove();
                                 suppressListBroadcastForCaller.remove();
+                                if (!exitedSync) {
+                                    filePasteStore.purgeSessionStaging(frame.sessionId());
+                                }
                             }
                             List<SessionSummary> mergedNow = mergedSessionsList(ptyManager.listSessions());
                             enqueueFrame(attachHostSudoMetadata(
@@ -3078,7 +3090,13 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                 .data(EmergencyStopFrames.encodeAck(ack))
                                 .build());
                         voiceIpcForwarder.clear();
+                        List<SessionSummary> activeRemoteBeforeStop = androidFleetHostBridge.listActiveSessionSummaries();
                         androidFleetHostBridge.closeAllSessions();
+                        for (SessionSummary remoteSession : activeRemoteBeforeStop) {
+                            if (remoteSession != null && remoteSession.sessionId() != null) {
+                                filePasteStore.purgeSessionStaging(remoteSession.sessionId());
+                            }
+                        }
                         for (SessionSummary session : ptyManager.listSessions()) {
                             if (session != null && session.sessionId() != null) {
                                 ptyManager.stopSession(session.sessionId(), true);
@@ -3165,8 +3183,40 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                         enqueueFrame(WsEnvelope.overlayOp(frame.requestId(), result));
                     }
                     case WsEnvelope.TYPE_FILE_PASTE -> {
-                        if (frame.sessionId() != null && !frame.sessionId().trim().isEmpty()) {
-                            ptyManager.ensureLiveOutputSubscription(frame.sessionId(), this.outputListener);
+                        String sid = frame.sessionId();
+                        boolean isRemoteAndroid = sid != null
+                                && !sid.trim().isEmpty()
+                                && androidFleetHostBridge.hasActiveSession(sid);
+                        if (isRemoteAndroid) {
+                            Map<String, Object> ctrl;
+                            try {
+                                ctrl = FilePasteWireProtocol.decodeControl(frame.data());
+                            } catch (IllegalArgumentException ex) {
+                                enqueueFrame(WsEnvelope.filePaste(
+                                        frame.requestId(),
+                                        sid,
+                                        FilePasteWireProtocol.encodeError("", "BAD_REQUEST", ex.getMessage()),
+                                        null));
+                                break;
+                            }
+                            if (FilePasteWireProtocol.OP_BEGIN.equals(FilePasteWireProtocol.str(ctrl, "op"))) {
+                                String targetMode = FilePasteWireProtocol.str(ctrl, "targetMode");
+                                boolean injectToPty = FilePasteWireProtocol.bool(ctrl, "injectToPty");
+                                if (FilePasteWireProtocol.TARGET_CWD.equals(targetMode) || injectToPty) {
+                                    String tid = FilePasteWireProtocol.str(ctrl, "transferId");
+                                    enqueueFrame(WsEnvelope.filePaste(
+                                            frame.requestId(),
+                                            sid,
+                                            FilePasteWireProtocol.encodeError(
+                                                    tid,
+                                                    "UNSUPPORTED_REMOTE_PASTE",
+                                                    "Remote Android sessions only support host-local staging (TARGET_STAGE, inject=false)"),
+                                            null));
+                                    break;
+                                }
+                            }
+                        } else if (sid != null && !sid.trim().isEmpty()) {
+                            ptyManager.ensureLiveOutputSubscription(sid, this.outputListener);
                         }
                         WsEnvelope reply = filePasteStore.handleFrame(pasteConnectionOwnerId(), frame);
                         if (reply != null) enqueueFrame(reply);

@@ -923,17 +923,20 @@ public final class FleetAndroidHostsAndBackNavTest {
                         VerticalTabDrawerView.resolveFleetStatusDotColor(null, ThemePalette.DARK))
                 .isEqualTo(ThemePalette.DARK.statusRunningDot());
 
-        // Caliber v2.1 #324 host row invariants: 3-size chrome typography (14/12.5/11sp),
-        // neutral #162033 pill fill, 6dp semantic status dot, and #64748B focus borders.
-        Assertions.assertThat(VerticalTabDrawerView.DRAWER_TITLE_TEXT_SP).isEqualTo(14f);
-        Assertions.assertThat(VerticalTabDrawerView.LOCAL_TRIGGER_TEXT_SP).isEqualTo(12.5f);
-        Assertions.assertThat(VerticalTabDrawerView.HOST_ROW_TEXT_SP).isEqualTo(11f);
+        // assert-justified: replaced unused typography constants with live Dark/Light/null pill and focus border checks
         Assertions.assertThat(VerticalTabDrawerView.HOST_ROW_STATUS_DOT_DP).isEqualTo(6);
         Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(ThemePalette.DARK))
                 .isEqualTo(0xFF162033);
         Assertions.assertThat(
                         VerticalTabDrawerView.resolveHostRowFocusBorderColor(ThemePalette.DARK))
                 .isEqualTo(0xFF64748B);
+        Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(ThemePalette.LIGHT))
+                .isEqualTo(0xFFF8FAFC);
+        Assertions.assertThat(
+                        VerticalTabDrawerView.resolveHostRowFocusBorderColor(ThemePalette.LIGHT))
+                .isEqualTo(0xFFCBD5E1);
+        Assertions.assertThat(VerticalTabDrawerView.resolveHostRowPillFillColor(null))
+                .isEqualTo(0xFF162033);
 
         // High-RTT file attachment chip lifecycle on remote Android session (UPLOADING % -> READY)
         PendingAttachmentTrayState tray = new PendingAttachmentTrayState();

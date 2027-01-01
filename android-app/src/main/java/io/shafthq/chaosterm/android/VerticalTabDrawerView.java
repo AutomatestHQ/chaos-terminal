@@ -54,9 +54,6 @@ import java.util.regex.Pattern;
 public final class VerticalTabDrawerView extends FrameLayout {
 
     public static final int RAIL_WIDTH_DP = 296;
-    static final float DRAWER_TITLE_TEXT_SP = 14f;
-    static final float LOCAL_TRIGGER_TEXT_SP = 12.5f;
-    static final float HOST_ROW_TEXT_SP = 11f;
     static final int HOST_ROW_STATUS_DOT_DP = 6;
     public static final float ACTIVE_CONTENT_ALPHA = 1.0f;
     public static final float INACTIVE_TITLE_ALPHA = 0.60f;
@@ -1933,7 +1930,7 @@ public final class VerticalTabDrawerView extends FrameLayout {
                 GradientDrawable focusedBg = new GradientDrawable();
                 focusedBg.setColor(resolveHostRowPillFillColor(theme));
                 focusedBg.setCornerRadius(dp(8));
-                focusedBg.setStroke(dp(1), resolveHostRowFocusBorderColor(theme));
+                focusedBg.setStroke(dp(2), resolveHostRowFocusBorderColor(theme));
 
                 GradientDrawable normalBg = new GradientDrawable();
                 normalBg.setColor(resolveHostRowPillFillColor(theme));
@@ -1984,7 +1981,8 @@ public final class VerticalTabDrawerView extends FrameLayout {
                         });
                 LinearLayout.LayoutParams lp =
                         new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.bottomMargin = dp(4);
                 hostsExpandedList.addView(hostRowContainer, lp);
             }

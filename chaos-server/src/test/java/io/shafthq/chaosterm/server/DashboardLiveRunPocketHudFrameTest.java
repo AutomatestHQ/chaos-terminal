@@ -81,9 +81,12 @@ public final class DashboardLiveRunPocketHudFrameTest {
 
     @Test
     public void testSanitizesMaliciousErrorFpAndEnforcesMinColFloor() {
-        // assert-justified: rejects ANSI CSI/OSC/newline injection in errorFp and enforces 12-col floor
+        // assert-justified: rejects 7-bit/8-bit CSI/OSC/DCS/APC/ST/newline/em-dash injection in errorFp and enforces 12-col floor
         DashboardLiveRunPocketHudFrame hud = new DashboardLiveRunPocketHudFrame();
-        String injected = "\u001B[?1049h\u001B]52;c;SECRET\u0007cafe_1234\r\n\u2014";
+        String injected = "\u001B[?1049h\u001B[\u001B]52;c;NESTED1\u0007\u001B[1\u001BPdcs_nested\u001B\\"
+                + "\u001B\u001B]52;c;DOUBLE_ESC\u0007\u001B \u001B]52;c;SPACE_ESC\u0007\u001B\u009D52;c;ESC_C1\u009C"
+                + "\u001B(0\u001B#8\u001B]52;c;SECRET1\u0007\u009D52;c;SECRET2\u009C"
+                + "\u001BP+q544E\u001B\\\u009FAPC_SECRET\u009C\u009B31mcafe_1234\r\n\u2014";
         hud.applyEvent(1, "TEST_COMPLETED", "FAILED", injected);
         String line = hud.renderLine(80);
         if (line.contains("\u001B")
@@ -91,6 +94,15 @@ public final class DashboardLiveRunPocketHudFrameTest {
                 || line.contains("\n")
                 || line.contains("\u0007")
                 || line.contains("SECRET")
+                || line.contains("NESTED")
+                || line.contains("DOUBLE_ESC")
+                || line.contains("SPACE_ESC")
+                || line.contains("ESC_C1")
+                || line.contains("dcs_nested")
+                || line.contains("544E")
+                || line.contains("APC")
+                || line.contains("fp=0")
+                || line.contains("fp=8")
                 || line.indexOf((char) 0x2014) >= 0) {
             throw new AssertionError("Untrusted control or em-dash leaked into HUD: " + line);
         }
@@ -100,6 +112,12 @@ public final class DashboardLiveRunPocketHudFrameTest {
         String tiny = hud.renderLine(4);
         if (tiny.length() > DashboardLiveRunPocketHudFrame.MIN_RENDER_COLS) {
             throw new AssertionError("Expected 12-col floor clamp: " + tiny);
+        }
+        // Long.MAX_VALUE seq must not overflow lastSeq + 1L
+        hud.applyEvent(Long.MAX_VALUE, "TEST_COMPLETED", "PASSED", "");
+        hud.clearGapFlag();
+        if (hud.applyEvent(Long.MAX_VALUE, "TEST_COMPLETED", "PASSED", "") || hud.gapResyncNeeded()) {
+            throw new AssertionError("Long.MAX_VALUE replay must not trigger overflow gap");
         }
     }
 

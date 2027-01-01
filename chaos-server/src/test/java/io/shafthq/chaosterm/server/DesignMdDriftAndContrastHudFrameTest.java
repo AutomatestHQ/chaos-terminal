@@ -61,12 +61,28 @@ public final class DesignMdDriftAndContrastHudFrameTest {
         }
 
         String wrapped = DesignMdDriftAndContrastHudFrame.wrapAltScreen(
-                "\u001B[?1049h" + rmStrip + "\u001B]52;c;LEAK\u0007\u2014", true);
-        if (!wrapped.startsWith("[ALT] ")
+                "\u001B[?1049h\u001B[\u001B]52;c;NESTED1\u0007\u001B[1\u001BPdcs_nested\u001B\\"
+                        + "\u001B\u001B]52;c;DOUBLE_ESC\u0007\u001B \u001B]52;c;SPACE_ESC\u0007\u001B\u009D52;c;ESC_C1\u009C\u001B(0\u001B#8"
+                        + rmStrip + "\u001B]52;c;LEAK1\u0007\u009D52;c;LEAK2\u009C"
+                        + "\u001BPdcs_leak\u001B\\\u009Fapc_leak\u009C\u202E\u2066\u200B\uFEFF\uD800\u2014",
+                true);
+        if (!wrapped.startsWith("[ALT] DMD")
                 || wrapped.contains("\u001B")
                 || wrapped.contains("LEAK")
+                || wrapped.contains("NESTED")
+                || wrapped.contains("DOUBLE_ESC")
+                || wrapped.contains("SPACE_ESC")
+                || wrapped.contains("ESC_C1")
+                || wrapped.contains("dcs_nested")
+                || wrapped.contains("dcs_leak")
+                || wrapped.contains("apc_leak")
+                || wrapped.indexOf('\u202E') >= 0
+                || wrapped.indexOf('\u2066') >= 0
+                || wrapped.indexOf('\u200B') >= 0
+                || wrapped.indexOf('\uFEFF') >= 0
+                || wrapped.indexOf('\uD800') >= 0
                 || wrapped.indexOf((char) 0x2014) >= 0) {
-            throw new AssertionError("wrapAltScreen leaked escape or em-dash: " + wrapped);
+            throw new AssertionError("wrapAltScreen leaked escape, bidi, surrogate, or em-dash: " + wrapped);
         }
 
         boolean rejectedBadCols = false;

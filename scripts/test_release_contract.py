@@ -171,6 +171,17 @@ class ReleaseContractTest(unittest.TestCase):
 
             def fake_rclone(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands.append(cmd)
+                exe = Path(cmd[0]).name.lower()
+                if exe.startswith("aapt2"):
+                    vcode = ct_version.version_to_android_code(version)
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=f"package: name='io.shafthq.chaosterm.android' versionCode='{vcode}' versionName='{version}'\napplication-label:'Chaos Terminal'\n",
+                        stderr="",
+                    )
+                if exe.startswith("apksigner"):
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Verifies\n", stderr="")
                 if cmd[:3] == ["rclone", "lsjson", "--files-only"]:
                     return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(existing_files), stderr="")
                 if cmd[:3] == ["rclone", "lsjson", "--dirs-only"]:
@@ -178,15 +189,26 @@ class ReleaseContractTest(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with mock.patch.object(rc.subprocess, "run", side_effect=fake_rclone):
-                res = rc.publish_flat_drive(dist, remote="gdrive:chaos-terminal", migrate_legacy=True, dry_run=False)
+                res = rc.publish_flat_drive(
+                    dist,
+                    remote="gdrive:chaos-terminal",
+                    migrate_legacy=True,
+                    dry_run=False,
+                    aapt2_bin=Path("/usr/bin/aapt2"),
+                    apksigner_bin=Path("/usr/bin/apksigner"),
+                )
 
             self.assertTrue(res["ok"])
-            copy_idx = next(i for i, c in enumerate(commands) if c[:2] == ["rclone", "copy"])
-            check_idx = next(i for i, c in enumerate(commands) if c[:3] == ["rclone", "check", "--one-way"])
+            copy_indices = [i for i, c in enumerate(commands) if c[:2] == ["rclone", "copy"]]
+            check_indices = [i for i, c in enumerate(commands) if c[:3] == ["rclone", "check", "--one-way"]]
             moveto_indices = [i for i, c in enumerate(commands) if c[:2] == ["rclone", "moveto"]]
-            self.assertLess(copy_idx, check_idx)
+            self.assertEqual(len(copy_indices), 2)
+            self.assertEqual(len(check_indices), 2)
+            self.assertLess(copy_indices[0], check_indices[0])
+            self.assertLess(check_indices[0], copy_indices[1])
+            self.assertLess(copy_indices[1], check_indices[1])
             self.assertEqual(len(moveto_indices), 2)
-            self.assertTrue(all(idx > check_idx for idx in moveto_indices))
+            self.assertTrue(all(idx > check_indices[1] for idx in moveto_indices))
             self.assertFalse(any("android-release-signing" in " ".join(c) for c in commands))
 
             # Failed rclone check --one-way must perform ZERO archive moves
@@ -194,6 +216,17 @@ class ReleaseContractTest(unittest.TestCase):
 
             def fake_rclone_fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands_fail.append(cmd)
+                exe = Path(cmd[0]).name.lower()
+                if exe.startswith("aapt2"):
+                    vcode = ct_version.version_to_android_code(version)
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout=f"package: name='io.shafthq.chaosterm.android' versionCode='{vcode}' versionName='{version}'\napplication-label:'Chaos Terminal'\n",
+                        stderr="",
+                    )
+                if exe.startswith("apksigner"):
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Verifies\n", stderr="")
                 if cmd[:3] == ["rclone", "lsjson", "--files-only"]:
                     return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(existing_files), stderr="")
                 if cmd[:3] == ["rclone", "check", "--one-way"]:
@@ -202,8 +235,14 @@ class ReleaseContractTest(unittest.TestCase):
 
             with mock.patch.object(rc.subprocess, "run", side_effect=fake_rclone_fail):
                 with self.assertRaises(RuntimeError) as ctx:
-                    rc.publish_flat_drive(dist, remote="gdrive:chaos-terminal", dry_run=False)
-                self.assertIn("refusing to archive", str(ctx.exception))
+                    rc.publish_flat_drive(
+                        dist,
+                        remote="gdrive:chaos-terminal",
+                        dry_run=False,
+                        aapt2_bin=Path("/usr/bin/aapt2"),
+                        apksigner_bin=Path("/usr/bin/apksigner"),
+                    )
+                self.assertIn("refusing to", str(ctx.exception))
             self.assertFalse(any(c[:2] == ["rclone", "moveto"] for c in commands_fail))
 
     def test_upgrade_local_dry_run_nofollow_world_writable_and_meta_rollback(self) -> None:
@@ -250,7 +289,7 @@ class ReleaseContractTest(unittest.TestCase):
 
             # Failed supervised_upgrade_daemon_jar rolls back previous RELEASE_META.json
             dest_jar = rc.install_autostart.resolve_persistent_jar_path(
-                "windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux"),
+                rc.install_autostart.detect_target_os("auto"),
                 home_dir=fake_home,
             )
             dest_jar.parent.mkdir(parents=True, exist_ok=True)
@@ -258,15 +297,133 @@ class ReleaseContractTest(unittest.TestCase):
             prev_bytes = b'{"version":"4.20261231.11"}\n'
             dest_meta.write_bytes(prev_bytes)
 
+            # Missing chaosterm-lock.properties with verify_spki_pin=True must fail closed
+            with self.assertRaises(FileNotFoundError):
+                rc.upgrade_local_daemon(jar, home_dir=fake_home, verify_spki_pin=True, dry_run=False)
+
+            lock_file = (
+                rc.install_autostart.resolve_config_base_dir(home_dir=fake_home)
+                / "chaos-terminal"
+                / "chaosterm-lock.properties"
+            )
+            lock_file.parent.mkdir(parents=True, exist_ok=True)
+            lock_file.write_text("server.spki.sha256=" + ("a" * 64) + "\n", encoding="utf-8")
+
             with mock.patch.object(rc, "find_valid_jdk", return_value=(root, root / "javac")), \
                  mock.patch.object(
                      rc.install_autostart,
                      "supervised_upgrade_daemon_jar",
                      return_value={"upgraded": False, "rolled_back": True},
-                 ):
+                 ) as sup_mock:
                 with self.assertRaises(RuntimeError):
                     rc.upgrade_local_daemon(jar, home_dir=fake_home, dry_run=False)
+                self.assertEqual(sup_mock.call_args.kwargs["config_file"], lock_file)
             self.assertEqual(dest_meta.read_bytes(), prev_bytes)
+
+    def test_r1_hardening_backslash_zip_dotdot_parent_bool_vcode_and_build_tools_numeric_sort(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. '..' path segment rejected before abspath collapses symlink/..
+            with self.assertRaises(ValueError):
+                rc._assert_no_symlink_parents(root / "a" / ".." / "b")
+
+            # 2. Backslash traversal & forbidden key entry inside APK fail closed on POSIX
+            evil_apk = root / "evil.apk"
+            with zipfile.ZipFile(evil_apk, "w") as zf:
+                zf.writestr(r"assets\secret.key", b"k")
+            with self.assertRaises(RuntimeError):
+                rc.verify_android_apk_contract(
+                    evil_apk, "4.20270101.6", 400365006, require_signature=False, aapt2_bin=Path("/usr/bin/aapt2")
+                )
+
+            # 3. Numeric build-tools version sort picks 35.0.0 over 9.0.0
+            self.assertGreater(
+                rc._version_sort_key(Path("35.0.0")),
+                rc._version_sort_key(Path("9.0.0")),
+            )
+
+            # 4. Boolean android_version_code in RELEASE_META.json fails closed
+            dist = _make_fake_dist(root, version="4.20270101.6")
+            (dist / "RELEASE_META.json").write_text(
+                json.dumps({"version": "4.20270101.6", "android_version_code": True}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                rc.verify_dist_dir(dist, allow_unsigned_apk=True, aapt2_bin=Path("/usr/bin/aapt2"))
+
+            # 5. POSIX FIFO fails closed immediately via O_NONBLOCK (no hang)
+            if os.name == "posix" and hasattr(os, "mkfifo"):
+                fifo = root / "hang.fifo"
+                os.mkfifo(fifo)
+                with self.assertRaises(ValueError):
+                    rc._open_regular_nofollow(fifo, mode="rb")
+
+            # 6. Daemon JAR duplicate embedded RELEASE_META & drive-letter / traversal entries rejected
+            dup_jar = root / "dup.jar"
+            _make_fake_daemon_jar(dup_jar, "4.20270101.6")
+            with zipfile.ZipFile(dup_jar, "a") as zf:
+                zf.writestr(
+                    rc.ct_version.EMBEDDED_META_JAR_ENTRY,
+                    json.dumps({"version": "4.20270101.6", "android_version_code": 400365006}),
+                )
+            with self.assertRaises(RuntimeError):
+                rc._inspect_daemon_jar_nofollow(dup_jar)
+
+            drive_apk = root / "drive.apk"
+            with zipfile.ZipFile(drive_apk, "w") as zf:
+                zf.writestr("C:/evil.txt", b"x")
+            with self.assertRaises(RuntimeError):
+                rc.verify_android_apk_contract(
+                    drive_apk, "4.20270101.6", 400365006, require_signature=False, aapt2_bin=Path("/usr/bin/aapt2")
+                )
+
+            # 7. Flat remote rejects :v4.YYYYMMDD.N, traversal, and whitespace
+            for bad_remote in ("gdrive:v4.20270101.6", "gdrive:chaos-terminal/../other", "gdrive:chaos terminal"):
+                with self.assertRaises(ValueError):
+                    rc._validate_flat_remote(bad_remote, "archive")
+
+            # 8. World-writable target directory itself rejected
+            if os.name == "posix":
+                ww_dist = root / "ww_dist"
+                ww_dist.mkdir()
+                os.chmod(ww_dist, 0o777)
+                try:
+                    with self.assertRaises(ValueError):
+                        rc._assert_no_symlink_parents(ww_dist, check_self=True, reject_world_writable_parent=True)
+                finally:
+                    os.chmod(ww_dist, 0o700)
+
+            # 9. verify_dist_dir rejects --version mismatch & missing android_version_code
+            dist_mismatch = _make_fake_dist(root / "m", version="4.20270101.6")
+            with self.assertRaises(RuntimeError):
+                rc.verify_dist_dir(
+                    dist_mismatch,
+                    version="4.20270101.7",
+                    allow_unsigned_apk=True,
+                    aapt2_bin=Path("/usr/bin/aapt2"),
+                )
+            (dist_mismatch / "RELEASE_META.json").write_text(
+                json.dumps({"version": "4.20270101.6"}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                rc.verify_dist_dir(
+                    dist_mismatch,
+                    allow_unsigned_apk=True,
+                    aapt2_bin=Path("/usr/bin/aapt2"),
+                )
+
+            # 10. upgrade_local_daemon honors XDG_CONFIG_HOME when home_dir is None
+            if os.name == "posix" and sys.platform != "darwin":
+                xdg = root / "xdg_cfg"
+                xdg.mkdir(mode=0o700)
+                lock = xdg / "chaos-terminal" / "chaosterm-lock.properties"
+                lock.parent.mkdir(parents=True, exist_ok=True)
+                lock.write_text("server.spki.sha256=" + ("b" * 64) + "\n", encoding="utf-8")
+                jar_xdg = _make_fake_dist(root / "xdg_dist", version="4.20270101.6") / "chaos-terminal-daemon-v4.20270101.6.jar"
+                with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+                    res_xdg = rc.upgrade_local_daemon(jar_xdg, home_dir=None, dry_run=True)
+                self.assertEqual(res_xdg["spki_config_file"], str(lock))
 
 
 if __name__ == "__main__":
