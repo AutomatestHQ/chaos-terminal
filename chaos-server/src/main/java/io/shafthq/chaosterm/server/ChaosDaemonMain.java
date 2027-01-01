@@ -1875,21 +1875,36 @@ public final class ChaosDaemonMain {
                     });
 
             if (serverIdentity != null && serverIdentity.spkiSha256Hex() != null && !serverIdentity.spkiSha256Hex().isBlank()) {
-                String rawNick = System.getenv("CHAOSTERM_WORKSTATION_NICKNAME");
-                String wsNick = io.shafthq.chaosterm.core.FleetHostPeerContract.sanitizeDisplayName(
-                        (rawNick == null || rawNick.isBlank()) ? "workstation" : rawNick.trim(), "workstation");
+                String rawNick = env != null ? env.get("CHAOSTERM_WORKSTATION_NICKNAME") : null;
+                if (rawNick == null || rawNick.isBlank()) {
+                    rawNick = System.getenv("CHAOSTERM_WORKSTATION_NICKNAME");
+                }
+                String wsNick = normalizeWorkstationNickname(rawNick);
                 String wsOs = io.shafthq.chaosterm.core.FleetHostPeerContract.normalizeOsFamily(
                         System.getProperty("os.name", "linux"));
-                wsServer.registerLocalWorkstationDescriptor(
-                        new io.shafthq.chaosterm.core.FleetHostPeerContract.NormalizedFleetHostDescriptor(
-                                wsNick,
-                                wsOs,
-                                serverIdentity.spkiSha256Hex(),
-                                daemonVersion,
-                                io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind.WORKSTATION,
-                                io.shafthq.chaosterm.core.FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
-                                true,
-                                System.currentTimeMillis()));
+                try {
+                    wsServer.registerLocalWorkstationDescriptor(
+                            new io.shafthq.chaosterm.core.FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                                    wsNick,
+                                    wsOs,
+                                    serverIdentity.spkiSha256Hex(),
+                                    daemonVersion,
+                                    io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind.WORKSTATION,
+                                    io.shafthq.chaosterm.core.FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                                    true,
+                                    System.currentTimeMillis()));
+                } catch (IllegalArgumentException ignored) {
+                    wsServer.registerLocalWorkstationDescriptor(
+                            new io.shafthq.chaosterm.core.FleetHostPeerContract.NormalizedFleetHostDescriptor(
+                                    "workstation",
+                                    wsOs,
+                                    serverIdentity.spkiSha256Hex(),
+                                    daemonVersion,
+                                    io.shafthq.chaosterm.core.FleetHostPeerContract.HostKind.WORKSTATION,
+                                    io.shafthq.chaosterm.core.FleetHostPeerContract.TransportState.LAN_MTLS_DIRECT,
+                                    true,
+                                    System.currentTimeMillis()));
+                }
             }
             wsServer.start();
             out.println("[chaos-terminal] Direct mTLS 1.3 listener active on " + effectiveBindHost + ":"
@@ -3018,6 +3033,37 @@ public final class ChaosDaemonMain {
         try (InputStream fsStream = Files.newInputStream(fsPath, OPEN_READ_NOFOLLOW.toArray(new OpenOption[0]))) {
             ks.load(fsStream, password);
             return ks;
+        }
+    }
+
+    static String normalizeWorkstationNickname(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "workstation";
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(32);
+        boolean lastDash = false;
+        for (int i = 0; i < lower.length() && sb.length() < 32; i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                sb.append(c);
+                lastDash = false;
+            } else if (!lastDash && sb.length() > 0) {
+                sb.append('-');
+                lastDash = true;
+            }
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '-') {
+            sb.setLength(sb.length() - 1);
+        }
+        String candidate = sb.toString();
+        if (candidate.length() < 2) {
+            return "workstation";
+        }
+        try {
+            return io.shafthq.chaosterm.core.FleetHostPeerContract.validateDeviceNickname(candidate);
+        } catch (IllegalArgumentException ignored) {
+            return "workstation";
         }
     }
 }

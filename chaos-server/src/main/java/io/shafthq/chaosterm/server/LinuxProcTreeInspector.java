@@ -489,12 +489,15 @@ public final class LinuxProcTreeInspector {
             return new ClassifiedCommand(AgentKind.NONE, base0Low, true, false);
         }
 
+        boolean directSidecar = isExecutableOrScriptSidecar(arg0, base0Low, argv);
+        if (directSidecar && !isInterpreterWrapper(base0Low)) {
+            return new ClassifiedCommand(AgentKind.NONE, base0Low, false, true);
+        }
+
         AgentMatch directMatch = matchAgentToken(arg0, base0Low);
         if (directMatch != null) {
             return new ClassifiedCommand(directMatch.kind, directMatch.label, false, false);
         }
-
-        boolean directSidecar = isExecutableOrScriptSidecar(arg0, base0Low, argv);
 
         if (isInterpreterWrapper(base0Low)) {
             int idx = 1;
@@ -512,12 +515,12 @@ public final class LinuxProcTreeInspector {
                     if (MANUAL_ALT_TUI_BINS.contains(envBinBase)) {
                         return new ClassifiedCommand(AgentKind.NONE, envBinBase, true, false);
                     }
+                    if (isExecutableOrScriptSidecar(t, envBinBase, argv.subList(idx, argv.size()))) {
+                        return new ClassifiedCommand(AgentKind.NONE, envBinBase, false, true);
+                    }
                     AgentMatch envDirect = matchAgentToken(t, envBinBase);
                     if (envDirect != null) {
                         return new ClassifiedCommand(envDirect.kind, envDirect.label, false, false);
-                    }
-                    if (isExecutableOrScriptSidecar(t, envBinBase, argv.subList(idx, argv.size()))) {
-                        return new ClassifiedCommand(AgentKind.NONE, envBinBase, false, true);
                     }
                     effectiveRunnerLow = envBinBase;
                     idx++;
@@ -540,12 +543,13 @@ public final class LinuxProcTreeInspector {
                             String flagVal = argv.get(idx++);
                             if (flagVal != null && ("-p".equals(tok) || "--package".equals(tok) || "--from".equals(tok))) {
                                 String pkgBase = stripScriptExt(basename(flagVal).toLowerCase(Locale.ROOT));
-                                AgentMatch pkgAgent = matchAgentToken(flagVal, pkgBase);
-                                if (pkgAgent != null) {
-                                    return new ClassifiedCommand(pkgAgent.kind, pkgAgent.label, false, false);
-                                }
                                 if (isSidecarScriptOrPackageToken(flagVal, pkgBase)) {
                                     directSidecar = true;
+                                } else {
+                                    AgentMatch pkgAgent = matchAgentToken(flagVal, pkgBase);
+                                    if (pkgAgent != null) {
+                                        return new ClassifiedCommand(pkgAgent.kind, pkgAgent.label, false, false);
+                                    }
                                 }
                             }
                         }
@@ -560,10 +564,6 @@ public final class LinuxProcTreeInspector {
                     if (MANUAL_ALT_TUI_BINS.contains(tokBaseLow)) {
                         return new ClassifiedCommand(AgentKind.NONE, tokBaseLow, true, false);
                     }
-                    AgentMatch scriptMatch = matchAgentToken(tok, tokBaseLow);
-                    if (scriptMatch != null) {
-                        return new ClassifiedCommand(scriptMatch.kind, scriptMatch.label, false, false);
-                    }
                     if (isSidecarScriptOrPackageToken(tok, tokBaseLow)) {
                         directSidecar = true;
                     } else if ("tool".equals(tokBaseLow)) {
@@ -576,6 +576,12 @@ public final class LinuxProcTreeInspector {
                                 directSidecar = true;
                             }
                             break;
+                        }
+                    }
+                    if (!directSidecar) {
+                        AgentMatch scriptMatch = matchAgentToken(tok, tokBaseLow);
+                        if (scriptMatch != null) {
+                            return new ClassifiedCommand(scriptMatch.kind, scriptMatch.label, false, false);
                         }
                     }
                     break;

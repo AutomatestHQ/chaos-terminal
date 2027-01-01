@@ -599,23 +599,22 @@ public final class OidcPkceAuthManager {
         }
     }
 
-    private volatile AuthSession cachedSessionSnapshot = null;
-    private volatile long cachedSessionEpoch = -1L;
+    private record CachedSession(long epoch, AuthSession session) {}
+
+    private volatile CachedSession cachedSessionSnapshot = null;
 
     public AuthSession loadSavedSession() {
-        long e1 = authEpoch;
-        AuthSession fastSnapshot = this.cachedSessionSnapshot;
-        long snapEpoch = this.cachedSessionEpoch;
-        if (fastSnapshot != null && snapEpoch == e1 && authEpoch == e1) {
-            return fastSnapshot;
+        CachedSession fast = this.cachedSessionSnapshot;
+        if (fast != null && fast.epoch() == authEpoch) {
+            return fast.session();
         }
         final long startEpoch;
         final String raw;
         final String profileRaw;
         synchronized (EXCHANGE_LOCK) {
-            AuthSession underLock = this.cachedSessionSnapshot;
-            if (underLock != null && this.cachedSessionEpoch == authEpoch) {
-                return underLock;
+            CachedSession underLock = this.cachedSessionSnapshot;
+            if (underLock != null && underLock.epoch() == authEpoch) {
+                return underLock.session();
             }
             startEpoch = authEpoch;
             synchronized (SESSION_STORAGE_LOCK) {
@@ -665,8 +664,7 @@ public final class OidcPkceAuthManager {
             }
             synchronized (EXCHANGE_LOCK) {
                 if (authEpoch == startEpoch) {
-                    this.cachedSessionSnapshot = session;
-                    this.cachedSessionEpoch = startEpoch;
+                    this.cachedSessionSnapshot = new CachedSession(startEpoch, session);
                 }
             }
             return session;
@@ -689,7 +687,6 @@ public final class OidcPkceAuthManager {
     public void signOut() {
         synchronized (EXCHANGE_LOCK) {
             authEpoch++;
-            cachedSessionEpoch = -1L;
             cachedSessionSnapshot = null;
             lastCompletedCallbackCode = null;
             clearPendingPkceState();
@@ -718,8 +715,7 @@ public final class OidcPkceAuthManager {
                 }
                 deviceGuard.saveAuthDisplayProfileJson(profileObj.toString());
             }
-            this.cachedSessionSnapshot = session;
-            this.cachedSessionEpoch = authEpoch;
+            this.cachedSessionSnapshot = new CachedSession(authEpoch, session);
         } catch (JSONException e) {
             throw new IOException("Failed to serialize authenticated OIDC session", e);
         }

@@ -64,6 +64,7 @@ public final class DiagnosticRetrospectiveStore {
     private final File restoreMarkerFile;
     private final Object lock = new Object();
     private final Object ioLock = new Object();
+    private final Object persistNotifyLock = new Object();
     private final ExecutorService persistExecutor =
             Executors.newSingleThreadExecutor(
                     r -> {
@@ -273,18 +274,23 @@ public final class DiagnosticRetrospectiveStore {
         final List<DiagnosticEntry> snapshot;
         final long gen;
         synchronized (lock) {
-            if (!persistDirty || memoryRing == null) {
+            if (memoryRing == null || completedPersistGen >= pendingPersistGen) {
                 return completedPersistGen >= pendingPersistGen;
             }
             snapshot = new ArrayList<>(memoryRing);
             gen = pendingPersistGen;
             persistDirty = false;
         }
-        writeSnapshotToFile(snapshot, ".crash.tmp");
+        if (!writeSnapshotToFile(snapshot, ".crash.tmp")) {
+            return false;
+        }
         synchronized (lock) {
             if (gen > completedPersistGen) {
                 completedPersistGen = gen;
             }
+        }
+        synchronized (persistNotifyLock) {
+            persistNotifyLock.notifyAll();
         }
         return true;
     }
@@ -428,7 +434,7 @@ public final class DiagnosticRetrospectiveStore {
             }
         }
         long deadlineNanos = System.nanoTime() + Math.max(0L, maxWaitMs) * 1_000_000L;
-        synchronized (ioLock) {
+        synchronized (persistNotifyLock) {
             while (true) {
                 synchronized (lock) {
                     if (completedPersistGen >= targetGen) {
@@ -440,7 +446,8 @@ public final class DiagnosticRetrospectiveStore {
                     return false;
                 }
                 try {
-                    ioLock.wait(remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
+                    persistNotifyLock.wait(
+                            remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return false;
@@ -505,7 +512,9 @@ public final class DiagnosticRetrospectiveStore {
                             completedPersistGen = gen;
                         }
                     }
-                    ioLock.notifyAll();
+                }
+                synchronized (persistNotifyLock) {
+                    persistNotifyLock.notifyAll();
                 }
             }
         } finally {
@@ -517,8 +526,8 @@ public final class DiagnosticRetrospectiveStore {
                     }
                 }
             }
-            synchronized (ioLock) {
-                ioLock.notifyAll();
+            synchronized (persistNotifyLock) {
+                persistNotifyLock.notifyAll();
             }
         }
     }
@@ -1163,17 +1172,17 @@ public final class DiagnosticRetrospectiveStore {
         }
     }
 
-    private void writeSnapshotOnIoThread(List<DiagnosticEntry> entries) {
-        writeSnapshotToFile(entries, ".tmp");
+    private boolean writeSnapshotOnIoThread(List<DiagnosticEntry> entries) {
+        return writeSnapshotToFile(entries, ".tmp");
     }
 
-    private void writeSnapshotToFile(List<DiagnosticEntry> entries, String tmpSuffix) {
+    private boolean writeSnapshotToFile(List<DiagnosticEntry> entries, String tmpSuffix) {
         if (logFile == null || entries == null) {
-            return;
+            return false;
         }
         File parent = logFile.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            return;
+            return false;
         }
         StringBuilder sb = new StringBuilder(entries.size() * 128);
         for (DiagnosticEntry e : entries) {
@@ -1210,11 +1219,13 @@ public final class DiagnosticRetrospectiveStore {
                         logFile.toPath(),
                         StandardCopyOption.REPLACE_EXISTING);
             }
+            return true;
         } catch (IOException ignored) {
             if (tmpFile.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 tmpFile.delete();
             }
+            return false;
         }
     }
 }

@@ -3223,13 +3223,17 @@ public final class TerminalAgentStateDetector {
         if (effectiveAgent == AgentKind.OPENCODE) return "opencode";
         if (effectiveAgent == AgentKind.CRUSH) return "crush";
         if (effectiveAgent == AgentKind.CURSOR) return "cursor";
+        if (effectiveAgent == AgentKind.GROK_BOT) return "grok-bot";
+        if (effectiveAgent == AgentKind.OPENBOT) return "openbot";
         if (effectiveAgent == AgentKind.OTHER_AGENT) {
             if (latestTitle != null) {
                 String low = latestTitle.toLowerCase(Locale.ROOT);
                 if (low.contains("antigravity")) return "agy";
                 if (low.contains("claude")) return "claude";
                 if (low.contains("codex")) return "codex";
+                if (low.contains("grok-bot") || low.contains("grok bot")) return "grok-bot";
                 if (low.contains("grok")) return "grok";
+                if (low.contains("openbot")) return "openbot";
                 if (low.contains("copilot")) return "copilot";
                 if (low.contains("opencode")) return "opencode";
                 if (low.contains("cursor")) return "cursor";

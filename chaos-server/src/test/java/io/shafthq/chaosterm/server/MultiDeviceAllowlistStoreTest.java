@@ -422,6 +422,52 @@ public final class MultiDeviceAllowlistStoreTest {
                             .map(io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost::displayName)
                             .toList())
                     .containsExactly("Mobile Alpha");
+
+            // R1 regression: shared-SPKI secondary device MAC check must succeed in constant time.
+            String saltHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            String macAlpha = "aa:bb:cc:dd:ee:01";
+            String macBeta = "aa:bb:cc:dd:ee:02";
+            String macAlphaHash = io.shafthq.chaosterm.core.LockHashEngine.deriveHashHex(saltHex, macAlpha);
+            String macBetaHash = io.shafthq.chaosterm.core.LockHashEngine.deriveHashHex(saltHex, macBeta);
+            MultiDeviceAllowlistStore macStore = MultiDeviceAllowlistStore.loadIfPresent(tmp.resolve("devices-mac.json"));
+            macStore.addOrUpdate(new MultiDeviceAllowlistStore.PairedDevice(
+                    "mobile-alpha", "Mobile Alpha", "android", sharedSpki, sealAlpha, macAlphaHash, 1_000L, false));
+            macStore.addOrUpdate(new MultiDeviceAllowlistStore.PairedDevice(
+                    "mobile-beta", "Mobile Beta", "android", sharedSpki, sealBeta, macBetaHash, 2_000L, false));
+            BuildLockConfig cfg = new BuildLockConfig(
+                    saltHex, "0".repeat(64), "f".repeat(64), "0".repeat(64), "0".repeat(64), "0".repeat(64),
+                    "client-id", "https://oidc.example.invalid", "https://oidc.example.invalid/jwks",
+                    sharedSpki, BuildLockConfig.DEFAULT_CERT_KEYSTORE_RESOURCE, "pw".toCharArray(),
+                    false, false, BuildLockConfig.DEFAULT_PBKDF2_ITERATIONS, "", null, "", macStore);
+            Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(sharedSpki, macAlpha)).isTrue();
+            Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(sharedSpki, macBeta)).isTrue();
+            Assertions.assertThat(cfg.matchesPhoneMacForPeerConstantTime(sharedSpki, "aa:bb:cc:dd:ee:99")).isFalse();
+
+            // R1 regression: unique-SPKI online paired device with live CTFM descriptor must not duplicate.
+            String uniqueSpki = "d".repeat(64);
+            MultiDeviceAllowlistStore.PairedDevice uniqueDev = new MultiDeviceAllowlistStore.PairedDevice(
+                    "mobile-uniq", "Mobile Uniq", "android", uniqueSpki, sealAlpha, "", 3_000L, false);
+            io.shafthq.chaosterm.server.fleet.FleetMeshPeerHandoffFrame ctfm =
+                    new io.shafthq.chaosterm.server.fleet.FleetMeshPeerHandoffFrame(
+                            "dev-uniq-" + uniqueSpki.substring(0, 12),
+                            "mobile-uniq",
+                            uniqueSpki,
+                            io.shafthq.chaosterm.server.fleet.FleetMeshPeerHandoffFrame.LinkTransport.LAN_MTLS_DIRECT,
+                            60,
+                            1L);
+            List<io.shafthq.chaosterm.core.FleetHostPeerContract.PeerHost> dedupPeers =
+                    bridge.buildFleetHostPeers(
+                            java.util.Map.of(ctfm.deviceId(), ctfm),
+                            List.of(uniqueDev),
+                            java.util.Collections.emptyMap(),
+                            java.util.Set.of("mobile-uniq"));
+            Assertions.assertThat(dedupPeers).hasSize(1);
+
+            // R1 regression: ChaosDaemonMain workstation nickname normalization never crashes on human labels.
+            Assertions.assertThat(ChaosDaemonMain.normalizeWorkstationNickname("My Dev Box 01"))
+                    .isEqualTo("my-dev-box-01");
+            Assertions.assertThat(ChaosDaemonMain.normalizeWorkstationNickname("desktop"))
+                    .isEqualTo("workstation");
         } finally {
             deleteRecursively(tmp);
         }

@@ -2521,6 +2521,7 @@ public final class MtlsWsClient implements AutoCloseable {
                 this.activeSocket = socket;
                 this.handshakeInFlight = false;
                 authenticated.set(true);
+                transportNetworkAvailable.set(true);
                 TransportFailoverPath establishedPath =
                         useWssRelay
                                 ? (usedBeaconDiscovery

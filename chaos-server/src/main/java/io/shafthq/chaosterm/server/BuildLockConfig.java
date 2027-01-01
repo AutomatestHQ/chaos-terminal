@@ -807,15 +807,28 @@ public final class BuildLockConfig {
         if (deviceAllowlist.isSpkiRevokedConstantTime(peerLeafSpkiHex)) {
             return false;
         }
-        java.util.Optional<MultiDeviceAllowlistStore.PairedDevice> peerEntry =
-                deviceAllowlist.findActiveBySpkiConstantTime(peerLeafSpkiHex);
+        java.util.List<MultiDeviceAllowlistStore.PairedDevice> peerEntries =
+                deviceAllowlist.findAllActiveBySpkiConstantTime(peerLeafSpkiHex);
         boolean isScalarPeer =
                 LockHashEngine.constantTimeEqualsHex(peerLeafSpkiHex, pinnedClientSpkiSha256Hex);
-        if (peerEntry.isPresent()) {
-            String expectedMac = peerEntry.get().macHashHex();
-            if (!expectedMac.isEmpty()) {
-                return LockHashEngine.matchesAnyConstantTime(
-                        installationSaltHex, normalizedMac, expectedMac, pbkdf2Iterations);
+        if (!peerEntries.isEmpty()) {
+            boolean anyExplicitMac = false;
+            boolean explicitMatched = false;
+            for (MultiDeviceAllowlistStore.PairedDevice entry : peerEntries) {
+                String expectedMac = entry.macHashHex();
+                if (!expectedMac.isEmpty()) {
+                    anyExplicitMac = true;
+                    if (LockHashEngine.matchesAnyConstantTime(
+                            installationSaltHex, normalizedMac, expectedMac, pbkdf2Iterations)) {
+                        explicitMatched = true;
+                    }
+                }
+            }
+            if (anyExplicitMac) {
+                return explicitMatched
+                        || (isScalarPeer
+                                && LockHashEngine.matchesAnyConstantTime(
+                                        installationSaltHex, normalizedMac, allowedPhoneMacHash, pbkdf2Iterations));
             }
             return isScalarPeer
                     && LockHashEngine.matchesAnyConstantTime(

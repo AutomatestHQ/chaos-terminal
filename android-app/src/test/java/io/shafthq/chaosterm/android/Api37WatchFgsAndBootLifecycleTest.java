@@ -166,7 +166,7 @@ public class Api37WatchFgsAndBootLifecycleTest {
         String oidcSrc =
                 Files.readString(
                         resolveAndroidMainFile("OidcPkceAuthManager.java"), StandardCharsets.UTF_8);
-        Assertions.assertThat(oidcSrc.contains("private volatile AuthSession cachedSessionSnapshot"))
+        Assertions.assertThat(oidcSrc.contains("private volatile CachedSession cachedSessionSnapshot"))
                 .isTrue();
 
         String viewportSrc =

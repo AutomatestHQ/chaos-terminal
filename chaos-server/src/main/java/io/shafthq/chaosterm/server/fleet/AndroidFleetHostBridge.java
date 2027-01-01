@@ -396,7 +396,7 @@ public final class AndroidFleetHostBridge {
                 String spkiLower = spki.toLowerCase(Locale.ROOT);
                 boolean sharedSpki = activeSpkiCounts.getOrDefault(spkiLower, 0) > 1;
                 boolean isOnlineById = liveIds.contains(paired.deviceId());
-                if (!isOnlineById && !sharedSpki && liveSpkis.contains(spkiLower)) {
+                if (!sharedSpki && liveSpkis.contains(spkiLower)) {
                     continue;
                 }
                 String peerId = deriveZeroPiiPairedPeerId(paired, sharedSpki);

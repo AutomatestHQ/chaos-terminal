@@ -323,6 +323,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
                 activeNetworkCallback = null;
                 lastValidatedNetwork = null;
                 lastValidatedNetworkHandle = 0L;
+                wsClient.setTransportNetworkAvailable(true);
             }
         } else if (!wantMonitoring && activeNetworkCallback != null) {
             try {
@@ -332,6 +333,7 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             activeNetworkCallback = null;
             lastValidatedNetwork = null;
             lastValidatedNetworkHandle = 0L;
+            wsClient.setTransportNetworkAvailable(true);
         }
     }
 
@@ -344,6 +346,10 @@ final class TerminalWatchController implements MtlsWsClient.Listener, WatchLifec
             if (caps != null
                     && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                 handleValidatedNetworkHandoff(network);
+            } else if (caps != null
+                    && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                wsClient.setTransportNetworkAvailable(true);
             }
         } catch (RuntimeException ignored) {
         }
