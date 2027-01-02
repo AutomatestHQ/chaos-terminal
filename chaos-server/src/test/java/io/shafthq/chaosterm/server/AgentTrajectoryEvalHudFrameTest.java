@@ -52,7 +52,7 @@ public final class AgentTrajectoryEvalHudFrameTest {
     @Test
     public void testVerdictSanitizationAndInvalidMetricsRejected() {
         // assert-justified: checks ANSI/OSC-52/C1/DEL/em-dash stripping and NaN/Infinity/negative VRAM rejection
-        String dirty = "\u001b[32mPA\u001b]52;c;AAAA\u0007\u001b]0;title\u001b\\\u009b31mS\u009d52;c;BBBB\u009c\u001bX\u007f\u0001\u2014S\u001b[0m";
+        String dirty = "\u001b[32mPA\u001b]52;c;AAAA\u0007\u001b]0;title\u001b\\\u009b31mS\u009d52;c;BBBB\u009c\u001b7\u001bXsos\u001b\\\u007f\u0001\u2014S\u001b[0m";
         String line = AgentTrajectoryEvalHudFrame.formatHudLine(dirty, 0.5, 0.5, 1024, 80);
         require(line.contains("ATQL:PASS"), "Dirty verdict must sanitize to PASS: " + line);
         require(!line.contains("\u001b") && !line.contains("\u2014") && !line.contains("\u0007"),

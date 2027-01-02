@@ -139,23 +139,11 @@ public final class DashboardLiveRunPocketHudFrame {
     }
 
     private static String sanitizeFingerprint(String raw) {
-        StringBuilder sb = new StringBuilder(Math.min(raw.length(), MAX_ERROR_FP_CHARS));
-        int len = raw.length();
-        int i = 0;
-        while (i < len && sb.length() < MAX_ERROR_FP_CHARS) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                i = skipEscSequence(raw, i, len);
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsiBody(raw, i + 1, len);
-                continue;
-            }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipControlStringBody(raw, i + 1, len, c == '\u009D');
-                continue;
-            }
+        String cleaned = TerminalHudTextSanitizer.sanitize(raw);
+        int len = cleaned.length();
+        StringBuilder sb = new StringBuilder(Math.min(len, MAX_ERROR_FP_CHARS));
+        for (int i = 0; i < len && sb.length() < MAX_ERROR_FP_CHARS; i++) {
+            char c = cleaned.charAt(i);
             if ((c >= '0' && c <= '9')
                     || (c >= 'a' && c <= 'z')
                     || (c >= 'A' && c <= 'Z')
@@ -164,76 +152,7 @@ public final class DashboardLiveRunPocketHudFrame {
                     || c == '.') {
                 sb.append(c);
             }
-            i++;
         }
         return sb.toString();
-    }
-
-    private static boolean isSequenceIntroducer(char ch) {
-        return ch == '\u001B'
-                || ch == '\u009B'
-                || ch == '\u009D'
-                || ch == '\u0090'
-                || ch == '\u0098'
-                || ch == '\u009E'
-                || ch == '\u009F';
-    }
-
-    private static int skipEscSequence(String s, int escIndex, int len) {
-        int i = escIndex + 1;
-        if (i >= len) {
-            return len;
-        }
-        char next = s.charAt(i);
-        if (next == '[') {
-            return skipCsiBody(s, i + 1, len);
-        }
-        if (next == ']' || next == 'P' || next == 'X' || next == '^' || next == '_') {
-            return skipControlStringBody(s, i + 1, len, next == ']');
-        }
-        // ECMA-48 nF sequence: zero or more intermediate bytes 0x20..0x2F followed by one final byte 0x30..0x7E
-        while (i < len && s.charAt(i) >= 0x20 && s.charAt(i) <= 0x2F) {
-            i++;
-        }
-        if (i < len && isSequenceIntroducer(s.charAt(i))) {
-            return i;
-        }
-        return i < len ? i + 1 : len;
-    }
-
-    private static int skipCsiBody(String s, int start, int len) {
-        int i = start;
-        while (i < len) {
-            char ch = s.charAt(i);
-            if (isSequenceIntroducer(ch)) {
-                return i;
-            }
-            if (ch == '\u0018' || ch == '\u001A') {
-                return i + 1;
-            }
-            if (ch >= 0x40 && ch <= 0x7E) {
-                return i + 1;
-            }
-            i++;
-        }
-        return len;
-    }
-
-    private static int skipControlStringBody(String s, int start, int len, boolean allowBel) {
-        int i = start;
-        while (i < len) {
-            char ch = s.charAt(i);
-            if (allowBel && ch == '\u0007') {
-                return i + 1;
-            }
-            if (ch == '\u009C') {
-                return i + 1;
-            }
-            if (ch == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            i++;
-        }
-        return len;
     }
 }

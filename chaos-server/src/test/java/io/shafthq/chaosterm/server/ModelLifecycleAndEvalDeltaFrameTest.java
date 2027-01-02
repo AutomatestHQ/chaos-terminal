@@ -45,7 +45,7 @@ public final class ModelLifecycleAndEvalDeltaFrameTest {
   public void testStripC1AndDelAndUnknownEsc() {
     // assert-justified: checks C1 CSI (0x9B), C1 OSC (0x9D with 0x9C/BEL/ST), DEL, C0 controls, unknown 2-byte ESC, lone trailing ESC
     String raw =
-        "A\u009B31mB\u009D52;c;secret\u009CC\u009D0;title\u0007D\u009D0;st\u001B\\E\u007FF\u0001G\u001BXH\u001B";
+        "A\u009B31mB\u009D52;c;secret\u009CC\u009D0;title\u0007D\u009D0;st\u001B\\E\u007FF\u0001G\u001B7\u001BXsos\u001B\\H\u001B";
     String clean = ModelLifecycleAndEvalDeltaFrame.stripAnsiAndOsc52(raw);
     assertTrue("ABCDEFGH".equals(clean), "Unexpected C1/DEL stripped output: " + clean);
   }

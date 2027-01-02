@@ -27,6 +27,9 @@ public final class TerminalHudTextSanitizer {
     public static final int FLAG_CRLF_TO_SPACE = 1 << 8;
     public static final int FLAG_LF_TO_SPACE = 1 << 9;
     public static final int FLAG_TAB_TO_SPACE = 1 << 10;
+    public static final int FLAG_STRIP_EM_DASH = 1 << 11;
+    public static final int FLAG_BREAK_STRING_ON_NEWLINE = 1 << 12;
+    private static final int INTERNAL_FLAG_PRESERVE_FORMAT = 1 << 30;
 
     private TerminalHudTextSanitizer() {
     }
@@ -50,6 +53,16 @@ public final class TerminalHudTextSanitizer {
                 FLAG_PRESERVE_LF | FLAG_PRESERVE_CR | FLAG_PRESERVE_TAB | FLAG_STRIP_ZWJ);
     }
 
+    /**
+     * Package-private variant that strips ANSI/VT500 escape sequences and C0/DEL/C1/surrogate
+     * controls identically to {@link #sanitize(String, int)} while keeping {@code Cf} / Unicode
+     * Tag characters intact so callers can preserve format-char word boundaries before stripping
+     * them.
+     */
+    static String sanitizePreservingFormat(String input, int flags) {
+        return sanitize(input, flags | INTERNAL_FLAG_PRESERVE_FORMAT);
+    }
+
     public static String sanitize(String input, int flags) {
         if (input == null || input.isEmpty()) {
             return "";
@@ -65,6 +78,9 @@ public final class TerminalHudTextSanitizer {
         boolean crlfToSpace = (flags & FLAG_CRLF_TO_SPACE) != 0;
         boolean lfToSpace = (flags & FLAG_LF_TO_SPACE) != 0;
         boolean tabToSpace = (flags & FLAG_TAB_TO_SPACE) != 0;
+        boolean stripEmDash = (flags & FLAG_STRIP_EM_DASH) != 0;
+        boolean breakStringOnNewline = (flags & FLAG_BREAK_STRING_ON_NEWLINE) != 0;
+        boolean preserveFormat = (flags & INTERNAL_FLAG_PRESERVE_FORMAT) != 0;
 
         int len = input.length();
         StringBuilder out = new StringBuilder(len);
@@ -79,9 +95,9 @@ public final class TerminalHudTextSanitizer {
                 if (next == '[') {
                     i = skipCsi(input, i + 2);
                 } else if (next == ']') {
-                    i = skipStringSequence(input, i + 2, true);
+                    i = skipStringSequence(input, i + 2, true, breakStringOnNewline);
                 } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(input, i + 2, false);
+                    i = skipStringSequence(input, i + 2, false, breakStringOnNewline);
                 } else if (skipSingleShift && (next == 'N' || next == 'O')) {
                     i = skipSingleShift(input, i + 2);
                 } else {
@@ -94,11 +110,11 @@ public final class TerminalHudTextSanitizer {
                 continue;
             }
             if (c == '\u009D') {
-                i = skipStringSequence(input, i + 1, true);
+                i = skipStringSequence(input, i + 1, true, breakStringOnNewline);
                 continue;
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(input, i + 1, false);
+                i = skipStringSequence(input, i + 1, false, breakStringOnNewline);
                 continue;
             }
             if (skipSingleShift && (c == '\u008E' || c == '\u008F')) {
@@ -136,7 +152,9 @@ public final class TerminalHudTextSanitizer {
                 if (i + 1 < len && Character.isLowSurrogate(input.charAt(i + 1))) {
                     char low = input.charAt(i + 1);
                     int cp = Character.toCodePoint(c, low);
-                    if ((cp < 0xE0000 || cp > 0xE007F) && Character.getType(cp) != Character.FORMAT) {
+                    if (preserveFormat
+                            || ((cp < 0xE0000 || cp > 0xE007F)
+                                    && Character.getType(cp) != Character.FORMAT)) {
                         out.append(c).append(low);
                     }
                     i += 2;
@@ -155,7 +173,9 @@ public final class TerminalHudTextSanitizer {
                 i++;
                 continue;
             }
-            if (isUnsafeControlOrInvisible(c, stripZwj)) {
+            if (preserveFormat
+                    ? isHardControlOnly(c)
+                    : isUnsafeControlOrInvisible(c, stripZwj)) {
                 i++;
                 continue;
             }
@@ -167,10 +187,22 @@ public final class TerminalHudTextSanitizer {
                 i++;
                 continue;
             }
+            if (stripEmDash && c == '\u2014') {
+                i++;
+                continue;
+            }
             out.append(c);
             i++;
         }
         return out.toString();
+    }
+
+    private static boolean isHardControlOnly(char c) {
+        return c < 0x20
+                || c == 0x7F
+                || (c >= 0x80 && c <= 0x9F)
+                || c == '\u2028'
+                || c == '\u2029';
     }
 
     public static boolean isUnsafeControlOrInvisible(char c, boolean stripZwj) {
@@ -216,7 +248,7 @@ public final class TerminalHudTextSanitizer {
         return len;
     }
 
-    private static int skipStringSequence(String s, int i, boolean allowBel) {
+    private static int skipStringSequence(String s, int i, boolean allowBel, boolean breakOnNewline) {
         int len = s.length();
         while (i < len) {
             char c = s.charAt(i);
@@ -231,6 +263,9 @@ public final class TerminalHudTextSanitizer {
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009B'
                     || c == '\u009D' || c == '\u009E' || c == '\u009F') {
+                return i;
+            }
+            if (breakOnNewline && (c == '\n' || c == '\r')) {
                 return i;
             }
             i++;

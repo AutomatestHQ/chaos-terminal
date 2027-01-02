@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.LinearSecretScrubber;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -363,10 +364,42 @@ public final class ConnectionDoctorAndDeckHudInspector {
         if (extraIsSensitive) {
             return "[REDACTED_SENSITIVE_CLIPBOARD]";
         }
-        String noAnsi = stripAnsiLinear(rawText);
-        String scrubbed = ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
-                noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
-        return redactStandaloneOtpLinear(scrubbed);
+        String withFormat = TerminalHudTextSanitizer.sanitizePreservingFormat(
+                rawText,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_BREAK_STRING_ON_NEWLINE);
+        int rawLen = withFormat.length();
+        StringBuilder cleanBuf = new StringBuilder(rawLen);
+        int[] cleanToRaw = new int[rawLen + 1];
+        int cleanLen = 0;
+        for (int i = 0; i < rawLen; ) {
+            int cp = withFormat.codePointAt(i);
+            int step = Character.charCount(cp);
+            if (!isFormatOrTagInvisible(cp)) {
+                cleanToRaw[cleanLen] = i;
+                cleanBuf.append(withFormat, i, i + step);
+                if (step == 2) {
+                    cleanToRaw[cleanLen + 1] = i + 1;
+                }
+                cleanLen += step;
+            }
+            i += step;
+        }
+        cleanToRaw[cleanLen] = rawLen;
+        String noAnsi = cleanBuf.toString();
+        if (cleanLen == rawLen) {
+            String scrubbed = ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
+                    noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
+            return redactStandaloneOtpLinear(scrubbed);
+        }
+        // Scrub secrets on fully Cf/Tag-stripped text with real tags while carrying exact O(n)
+        // source indices so surviving runs retain Cf/Tag OTP boundaries without sentinels or indexOf.
+        LinearSecretScrubber.TrackedScrubResult tracked =
+                LinearSecretScrubber.scrubSecretsWithTagsTracked(
+                        noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
+        return reconstructWithOtpAndFormatStrip(withFormat, tracked, cleanToRaw);
     }
 
     /**
@@ -467,95 +500,78 @@ public final class ConnectionDoctorAndDeckHudInspector {
     }
 
     private static String stripAnsiLinear(String raw) {
-        if (!hasEscapeOrC1(raw)) {
-            return raw;
-        }
-        int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_STRIP_ZWJ
+                        | TerminalHudTextSanitizer.FLAG_BREAK_STRING_ON_NEWLINE);
+    }
+
+    private static String reconstructWithOtpAndFormatStrip(
+            String withFormat,
+            LinearSecretScrubber.TrackedScrubResult tracked,
+            int[] cleanToRaw) {
+        String scrubbed = tracked.text();
+        int sLen = scrubbed.length();
+        StringBuilder out = new StringBuilder(sLen + 16);
         int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u009B') {
-                i = consumeCsi(raw, i + 1, n);
-                continue;
-            }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = consumeStringSequence(raw, i + 1, n);
-                continue;
-            }
-            if (c >= '\u0080' && c <= '\u009F') {
+        while (i < sLen) {
+            int origStart = tracked.sourceIndexAt(i);
+            if (origStart < 0) {
+                out.append(scrubbed.charAt(i));
                 i++;
                 continue;
             }
-            if (c != '\u001B') {
-                out.append(c);
-                i++;
-                continue;
+            int runEnd = i + 1;
+            int expectedOrig = origStart + 1;
+            while (runEnd < sLen && tracked.sourceIndexAt(runEnd) == expectedOrig) {
+                runEnd++;
+                expectedOrig++;
             }
-            if (i + 1 >= n) {
-                break;
-            }
-            char next = raw.charAt(i + 1);
-            if (next == '[') {
-                i = consumeCsi(raw, i + 2, n);
-            } else if (next == ']' || next == 'P' || next == 'X' || next == '^' || next == '_') {
-                i = consumeStringSequence(raw, i + 2, n);
-            } else if (next >= 0x20 && next <= 0x2F) {
-                i += 2;
-                while (i < n && raw.charAt(i) >= 0x20 && raw.charAt(i) <= 0x2F) {
-                    i++;
-                }
-                if (i < n && raw.charAt(i) >= 0x30 && raw.charAt(i) <= 0x7E) {
-                    i++;
-                }
-            } else if (next >= 0x30 && next <= 0x7E) {
-                i += 2;
-            } else {
-                i++;
-            }
+            int rawStart = cleanToRaw[origStart];
+            int rawEnd = cleanToRaw[expectedOrig];
+            String rawSlice = withFormat.substring(rawStart, rawEnd);
+            out.append(stripFormatAndTags(redactStandaloneOtpLinear(rawSlice)));
+            i = runEnd;
         }
         return out.toString();
     }
 
-    private static boolean hasEscapeOrC1(String raw) {
-        int n = raw.length();
-        for (int i = 0; i < n; i++) {
-            char c = raw.charAt(i);
-            if (c == '\u001B' || (c >= '\u0080' && c <= '\u009F')) {
-                return true;
+    private static String stripFormatAndTags(String s) {
+        int n = s.length();
+        StringBuilder out = null;
+        int copied = 0;
+        for (int i = 0; i < n; ) {
+            int cp = s.codePointAt(i);
+            int step = Character.charCount(cp);
+            if (isFormatOrTagInvisible(cp)) {
+                if (out == null) {
+                    out = new StringBuilder(n);
+                }
+                out.append(s, copied, i);
+                copied = i + step;
             }
+            i += step;
         }
-        return false;
+        if (out == null) {
+            return s;
+        }
+        out.append(s, copied, n);
+        return out.toString();
     }
 
-    private static int consumeCsi(String raw, int i, int n) {
-        while (i < n && raw.charAt(i) >= 0x30 && raw.charAt(i) <= 0x3F) {
-            i++;
-        }
-        while (i < n && raw.charAt(i) >= 0x20 && raw.charAt(i) <= 0x2F) {
-            i++;
-        }
-        if (i < n && raw.charAt(i) >= 0x40 && raw.charAt(i) <= 0x7E) {
-            i++;
-        }
-        return i;
-    }
-
-    private static int consumeStringSequence(String raw, int i, int n) {
-        while (i < n) {
-            char oc = raw.charAt(i);
-            if (oc == '\u0007' || oc == '\u009C') {
-                return i + 1;
-            }
-            if (oc == '\u001B' && i + 1 < n && raw.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            if (oc == '\n' || oc == '\r') {
-                return i;
-            }
-            i++;
-        }
-        return i;
+    private static boolean isFormatOrTagInvisible(int cp) {
+        return (cp >= 0xE0000 && cp <= 0xE007F)
+                || cp == 0x00AD
+                || cp == 0x061C
+                || cp == 0x180E
+                || (cp >= 0x200B && cp <= 0x200F)
+                || (cp >= 0x202A && cp <= 0x202E)
+                || (cp >= 0x2060 && cp <= 0x206F)
+                || cp == 0xFEFF
+                || Character.getType(cp) == Character.FORMAT;
     }
 
     private static String redactStandaloneOtpLinear(String s) {
@@ -615,7 +631,7 @@ public final class ConnectionDoctorAndDeckHudInspector {
     }
 
     private static boolean isIgnorableOtpSeparator(int cp) {
-        return Character.getType(cp) == Character.FORMAT;
+        return isFormatOrTagInvisible(cp);
     }
 
     private static boolean containsUnsafeControlOrSurrogate(String raw) {

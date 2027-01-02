@@ -14,12 +14,13 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
     public static void main(String[] args) {
         TerminalTinyAsrVoiceDictationAndEouFrameTest t = new TerminalTinyAsrVoiceDictationAndEouFrameTest();
         t.testSanitizeTranscriptStripsAnsiControlAndEllipsis();
+        t.testSanitizeTranscriptHandlesVt500CanSubAndEscC1Reentry();
         t.testPartialOrLowEouStaysDimmedWithZeroPtyWrites();
         t.testCommitHighEouWritesWithoutAutoNewline();
         t.testDestructiveCommandRequiresManualEnterGuard();
         t.testSigwinchStormIsFlaggedAndFailsClosed();
         t.testForbiddenLegacyBlueRgbRejectedNumerically();
-        System.out.println("PASS: TerminalTinyAsrVoiceDictationAndEouFrameTest (6/6 cases)");
+        System.out.println("PASS: TerminalTinyAsrVoiceDictationAndEouFrameTest (7/7 cases)");
     }
 
     private static void require(boolean condition, String message) {
@@ -52,6 +53,31 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
         long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
         require("ls".equals(strippedEllipsis), "Expected 'ls', got: '" + strippedEllipsis + "'");
         require(elapsedMs < 200L, "Expected O(n) ellipsis trimming (<200ms), took " + elapsedMs + "ms");
+    }
+
+    @Test
+    public void testSanitizeTranscriptHandlesVt500CanSubAndEscC1Reentry() {
+        // assert-justified: #440 verifies CAN/SUB abort, raw ESC/C1 re-entry, Tag invisibles, and evaluateEvent parity
+        String[][] cases = {
+                {"osc-can", "\u001B]0;t\u0018PAYLOAD", "PAYLOAD"},
+                {"osc-sub", "\u001B]0;t\u001APAYLOAD", "PAYLOAD"},
+                {"dcs-can", "\u001BPd\u0018PAYLOAD", "PAYLOAD"},
+                {"dcs-sub", "\u001BPd\u001APAYLOAD", "PAYLOAD"},
+                {"osc-raw-esc-csi", "\u001B]0;t\u001B[31mPAYLOAD", "PAYLOAD"},
+                {"dcs-raw-esc-csi", "\u001BPd\u001B[31mPAYLOAD", "PAYLOAD"},
+                {"osc-c1-csi", "\u001B]0;t\u009B31mPAYLOAD", "PAYLOAD"},
+                {"dcs-c1-osc", "\u001BPd\u009D0;x\u0007PAYLOAD", "PAYLOAD"},
+                {"bidi-tag-zwsp", "A\u200EB\u200FC\uDB40\uDC20D\u200BE", "ABCDE"},
+        };
+        for (String[] c : cases) {
+            String out = TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(c[1]);
+            require(c[2].equals(out), c[0] + ": expected '" + c[2] + "', got '" + out + "'");
+        }
+
+        DictationDecision ev = TerminalTinyAsrVoiceDictationAndEouFrame.evaluateEvent(
+                new VoiceStreamEvent("commit", "\u001BPdcs\u0018rm -rf /", 0.99, 0), "#00E5FF");
+        require("rm -rf /".equals(ev.hudPreviewText()), "Expected preview 'rm -rf /', got: " + ev.hudPreviewText());
+        require(ev.manualEnterRequired(), "Expected manualEnterRequired=true on CAN-aborted DCS payload");
     }
 
     @Test
@@ -139,7 +165,64 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
                 "sh -xc 'sudo id'",
                 "sh -c -- 'sudo id'",
                 "$'rm' -rf /",
-                "echo / | xargs rm -rf"
+                "echo / | xargs rm -rf",
+                // #440: VT500 CAN/SUB, ESC/C1 re-entry, attached env -S, signal flags, stdbuf, setsid, chrt, taskset, time, builtin
+                "\u001B]0;hdr\u0018rm -rf /",
+                "\u001BPdcs\u001Arm -rf /",
+                "\u001BPdcs\u0018rm -rf /",
+                "\u001B]0;hdr\u001B[31mrm -rf /",
+                "env -S\"rm -rf /\"",
+                "env --split-string=\"rm -rf /\"",
+                "env --block-signal INT rm -rf /",
+                "env --block-signal rm -rf /",
+                "env --default-signal HUP sudo id",
+                "env -S\"git push --force\"",
+                "bash -eo pipefail -c \"rm -rf /\"",
+                "bash -eo pipefail -c \"kubectl delete pod api-0\"",
+                "stdbuf -o0 rm -rf /",
+                "stdbuf -o0 git push origin main",
+                "setsid rm -rf /",
+                "setsid sudo id",
+                "chrt -r 10 rm -rf /",
+                "chrt -r 10 sudo id",
+                "taskset -c 0 rm -rf /",
+                "taskset 0x1 sudo id",
+                "time rm -rf /",
+                "time -p rm -rf /",
+                "time -p sudo id",
+                "time -p git push --force",
+                "time -p kubectl delete pod api-0",
+                "time -p rm -rf build/",
+                "command -p sudo id",
+                "command -p rm -rf build/",
+                "setsid -f sudo id",
+                "setsid -c sudo id",
+                "setsid -f git push --force",
+                "exec -c sudo id",
+                "exec -c git push",
+                "echo x | xargs -o sudo id",
+                "echo x | xargs -p sudo id",
+                "taskset -a -c 0-3 sudo id",
+                "taskset -c -a 0 sudo id",
+                "taskset -c -- 0-3 sudo id",
+                "taskset --cpu-list -- 0-3 git push --force",
+                "env -S \"-i sudo id\"",
+                "env -S\"-i sudo id\"",
+                "env -iS \"-u FOO sudo id\"",
+                "env -S \"-u FOO git push origin main\"",
+                "env --split-string=\"-i kubectl delete pod api-0\"",
+                "env -S\"--block-signal INT sudo id\"",
+                "bash -c \"env -S '-i sudo id'\"",
+                "env -S \"git\" push",
+                "env --split-string=\"git\" push",
+                "env -S \"kubectl\" delete pod api-0",
+                "env -S \"bash -c\" \"sudo id\"",
+                "env -S \"bash -c\" \"git push\"",
+                "builtin eval \"rm -rf /\"",
+                "eval -- \"sudo id\"",
+                "eval -- \"git push\"",
+                "builtin eval -- \"sudo id\"",
+                "dd if=/dev/urandom of=/dev/sda"
         };
         for (String cmd : destructive) {
             require(TerminalTinyAsrVoiceDictationAndEouFrame.requiresManualEnterGuard(cmd),

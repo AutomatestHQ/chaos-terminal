@@ -155,77 +155,7 @@ public final class DoneGateVerdictHudFrame {
      * DEL, control characters, and U+2014 em-dashes.
      */
     public static String stripAnsiAndOsc52(String input) {
-        if (input == null || input.isEmpty()) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder(input.length());
-        int i = 0;
-        int n = input.length();
-        while (i < n) {
-            char c = input.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 >= n) {
-                    i++;
-                    continue;
-                }
-                char next = input.charAt(i + 1);
-                if (next == ']') {
-                    i += 2;
-                    while (i < n) {
-                        char oc = input.charAt(i++);
-                        if (oc == '\u0007' || oc == '\u009C') {
-                            break;
-                        }
-                        if (oc == '\u001B' && i < n && input.charAt(i) == '\\') {
-                            i++;
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if (next == '[') {
-                    i += 2;
-                    while (i < n) {
-                        char cc = input.charAt(i++);
-                        if (cc >= 0x40 && cc <= 0x7E) {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                i += 2;
-                continue;
-            }
-            if (c == '\u009B') {
-                i++;
-                while (i < n) {
-                    char cc = input.charAt(i++);
-                    if (cc >= 0x40 && cc <= 0x7E) {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if (c == '\u009D') {
-                i++;
-                while (i < n) {
-                    char oc = input.charAt(i++);
-                    if (oc == '\u0007' || oc == '\u009C') {
-                        break;
-                    }
-                    if (oc == '\u001B' && i < n && input.charAt(i) == '\\') {
-                        i++;
-                        break;
-                    }
-                }
-                continue;
-            }
-            if (c >= 0x20 && c != 0x7F && (c < 0x80 || c > 0x9F) && c != '\u2014') {
-                out.append(c);
-            }
-            i++;
-        }
-        return out.toString();
+        return TerminalHudTextSanitizer.sanitize(input, TerminalHudTextSanitizer.FLAG_STRIP_EM_DASH);
     }
 
     private static String sanitize(String input) {
