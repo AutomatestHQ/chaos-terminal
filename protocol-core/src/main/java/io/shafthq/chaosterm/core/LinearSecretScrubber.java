@@ -220,21 +220,106 @@ public final class LinearSecretScrubber {
         int[] srcMap = urlScrubbed.rawSourceIndices();
         int n = s.length();
         TrackedBuilder out = new TrackedBuilder(n);
+        int[] activeQuoteRef = new int[1]; // 0=none, 1=", 2=', 3=\", 4=\'
         int i = 0;
         while (i < n) {
             if (isValidLeftBoundary(s, i)) {
                 int next = tryMatchHeaderOrBearer(
                         s, srcMap, i, n, out, effTag, keyTag, jwtTag,
-                        redactAllLength8BareBearerTokens);
+                        redactAllLength8BareBearerTokens, activeQuoteRef);
                 if (next > i) {
                     i = next;
                     continue;
                 }
             }
-            out.appendCharFrom(s.charAt(i), srcMap, i);
-            i++;
+            i = advanceQuoteState(s, srcMap, i, n, out, activeQuoteRef);
         }
         return out.build();
+    }
+
+    private static int advanceQuoteState(
+            String s, int[] srcMap, int i, int n, TrackedBuilder out, int[] activeQuoteRef) {
+        char c = s.charAt(i);
+        if (c == '\r' || c == '\n' || c == '\u0000') {
+            activeQuoteRef[0] = 0;
+            out.appendCharFrom(c, srcMap, i);
+            return i + 1;
+        }
+        if (c == '\\') {
+            int bs = 1;
+            while (i + bs < n && s.charAt(i + bs) == '\\') {
+                bs++;
+            }
+            if (i + bs < n) {
+                char after = s.charAt(i + bs);
+                if ((after == 'n' || after == 'r') && (bs & 1) == 1) {
+                    activeQuoteRef[0] = 0;
+                    out.appendFrom(s, srcMap, i, i + bs + 1);
+                    return i + bs + 1;
+                }
+                if (after == '"' || after == '\'') {
+                    int aq = activeQuoteRef[0];
+                    if (aq == 0) {
+                        if ((bs & 3) == 1) {
+                            activeQuoteRef[0] = (after == '"') ? 3 : 4;
+                        }
+                    } else if (aq == 1 || aq == 2) {
+                        char openQ = (aq == 1) ? '"' : '\'';
+                        if (after == openQ && (bs & 1) == 0) {
+                            activeQuoteRef[0] = 0;
+                        }
+                    } else {
+                        char openQ = (aq == 3) ? '"' : '\'';
+                        if (after == openQ && (bs & 3) == 1) {
+                            activeQuoteRef[0] = 0;
+                        }
+                    }
+                    out.appendFrom(s, srcMap, i, i + bs + 1);
+                    return i + bs + 1;
+                }
+            }
+            out.appendFrom(s, srcMap, i, i + bs);
+            return i + bs;
+        }
+        if (c == '"') {
+            if (activeQuoteRef[0] == 0) {
+                activeQuoteRef[0] = 1;
+            } else if (activeQuoteRef[0] == 1) {
+                activeQuoteRef[0] = 0;
+            }
+            out.appendCharFrom(c, srcMap, i);
+            return i + 1;
+        }
+        if (c == '\'') {
+            if (activeQuoteRef[0] == 0) {
+                if (!isEnglishApostrophe(s, i, n)) {
+                    activeQuoteRef[0] = 2;
+                }
+            } else if (activeQuoteRef[0] == 2) {
+                activeQuoteRef[0] = 0;
+            }
+            out.appendCharFrom(c, srcMap, i);
+            return i + 1;
+        }
+        out.appendCharFrom(c, srcMap, i);
+        return i + 1;
+    }
+
+    private static boolean isEnglishApostrophe(String s, int i, int n) {
+        if (i <= 0 || i + 1 >= n || !isAsciiAlpha(s.charAt(i - 1))) {
+            return false;
+        }
+        char c1 = s.charAt(i + 1);
+        if (c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd') {
+            return i + 2 >= n || !isAsciiAlphaNum(s.charAt(i + 2));
+        }
+        if (i + 2 < n) {
+            char c2 = s.charAt(i + 2);
+            if ((c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') || (c1 == 'l' && c2 == 'l')) {
+                return i + 3 >= n || !isAsciiAlphaNum(s.charAt(i + 3));
+            }
+        }
+        return false;
     }
 
     /**
@@ -562,96 +647,107 @@ public final class LinearSecretScrubber {
             String headerTag,
             String keyTag,
             String jwtTag,
-            boolean redactAllLength8BareBearerTokens) {
+            boolean redactAllLength8BareBearerTokens,
+            int[] activeQuoteRef) {
         if (s.regionMatches(true, start, "x-api-key", 0, 9)) {
-            int afterKey = skipOptionalQuote(s, start + 9, n);
+            int keyCloseQ = detectQuoteMode(s, start + 9, n);
+            int afterKey = start + 9 + quoteAdvance(keyCloseQ);
             int p = skipHorizontalWs(s, afterKey, n);
             if (p < n && s.charAt(p) == ':') {
+                if (keyCloseQ != 0 && keyCloseQ == activeQuoteRef[0]) {
+                    activeQuoteRef[0] = 0;
+                }
                 p = skipHorizontalWs(s, p + 1, n);
-                boolean unquotedKey = (afterKey == start + 9);
-                int qm = detectQuoteMode(s, p, n);
-                boolean singleQuoteOnUnquotedKey = false;
-                if (qm != 0) {
-                    int afterQ = p + quoteAdvance(qm);
-                    if (isClosingQuoteRightBoundary(s, afterQ, n, unquotedKey)) {
-                        out.appendFrom(s, srcMap, start, p);
-                        return p;
-                    }
-                    if (unquotedKey) {
-                        int nextQ = detectQuoteMode(s, afterQ, n);
-                        if (nextQ != 0) {
-                            if (isClosingQuoteRightBoundary(s, afterQ + quoteAdvance(nextQ), n, true)) {
-                                out.appendFrom(s, srcMap, start, p);
-                                return p;
-                            }
-                            p = afterQ;
-                            qm = nextQ;
-                        } else {
-                            singleQuoteOnUnquotedKey = true;
-                        }
-                    }
-                }
-                int valStart = p + quoteAdvance(qm);
-                int valEnd = scanAuthValue(s, valStart, n, qm);
-                if (singleQuoteOnUnquotedKey && !hasMatchingClosingQuote(s, valEnd, n, qm)) {
-                    valEnd = scanAuthValue(s, valStart, n, 0);
-                }
-                if (valEnd > valStart) {
-                    out.appendFrom(s, srcMap, start, valStart);
-                    out.appendTag(headerTag);
-                    return valEnd;
-                }
-                out.appendFrom(s, srcMap, start, valStart);
-                return valStart;
+                return matchSingleTokenHeaderValue(
+                        s, srcMap, start, p, n, out, headerTag, keyTag, jwtTag, activeQuoteRef, false, false);
             }
-            out.appendFrom(s, srcMap, start, p);
-            return p;
+            out.appendFrom(s, srcMap, start, start + 9);
+            return start + 9;
         }
         if (s.regionMatches(true, start, "set-cookie", 0, 10)) {
-            return matchCookieHeader(s, srcMap, start, 10, n, out, headerTag, keyTag, jwtTag);
+            return matchCookieHeader(s, srcMap, start, 10, n, out, headerTag, keyTag, jwtTag, activeQuoteRef);
         }
         if (s.regionMatches(true, start, "cookie", 0, 6)
                 && (start == 0 || s.charAt(start - 1) != '-')) {
-            return matchCookieHeader(s, srcMap, start, 6, n, out, headerTag, keyTag, jwtTag);
+            return matchCookieHeader(s, srcMap, start, 6, n, out, headerTag, keyTag, jwtTag, activeQuoteRef);
         }
         if (s.regionMatches(true, start, "authorization", 0, 13)) {
-            int afterKey = skipOptionalQuote(s, start + 13, n);
+            int keyCloseQ = detectQuoteMode(s, start + 13, n);
+            int afterKey = start + 13 + quoteAdvance(keyCloseQ);
             int p = skipHorizontalWs(s, afterKey, n);
             if (p < n && s.charAt(p) == ':') {
+                if (keyCloseQ != 0 && keyCloseQ == activeQuoteRef[0]) {
+                    activeQuoteRef[0] = 0;
+                }
                 p = skipHorizontalWs(s, p + 1, n);
-                boolean unquotedKey = (afterKey == start + 13);
-                int qm = detectQuoteMode(s, p, n);
-                boolean singleQuoteOnUnquotedKey = false;
-                if (qm != 0) {
-                    int afterQ = p + quoteAdvance(qm);
-                    if (isClosingQuoteRightBoundary(s, afterQ, n, unquotedKey)) {
+                int enclosing = activeQuoteRef[0];
+                int qAtP = detectQuoteMode(s, p, n);
+                if (enclosing != 0 && qAtP == enclosing) {
+                    int afterClose = p + quoteAdvance(enclosing);
+                    if (isClosingQuoteRightBoundary(s, afterClose, n, true)) {
                         out.appendFrom(s, srcMap, start, p);
                         return p;
                     }
-                    if (unquotedKey) {
-                        int nextQ = detectQuoteMode(s, afterQ, n);
-                        if (nextQ != 0) {
-                            if (isClosingQuoteRightBoundary(s, afterQ + quoteAdvance(nextQ), n, true)) {
-                                out.appendFrom(s, srcMap, start, p);
-                                return p;
+                    // Bash concatenation ("Authorization: "value): outer quote closes here.
+                    activeQuoteRef[0] = 0;
+                    enclosing = 0;
+                    p = afterClose;
+                    qAtP = detectQuoteMode(s, p, n);
+                }
+                int outerQuote;
+                int valOrigin;
+                boolean openedAtP = false;
+                boolean innerQuoteInsideEnclosing = false;
+                if (enclosing == 0) {
+                    if (qAtP != 0) {
+                        int afterQ = p + quoteAdvance(qAtP);
+                        if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                            int afterEmpty = afterQ + quoteAdvance(qAtP);
+                            if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                                out.appendFrom(s, srcMap, start, afterEmpty);
+                                return afterEmpty;
                             }
-                            p = afterQ;
-                            qm = nextQ;
-                        } else {
-                            singleQuoteOnUnquotedKey = true;
+                            int concatEnd = scanConcatContinuationEnd(
+                                    s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                            out.appendFrom(s, srcMap, start, p);
+                            out.appendTag(headerTag);
+                            return concatEnd;
                         }
+                        outerQuote = qAtP;
+                        valOrigin = skipHorizontalWs(s, afterQ, n);
+                        openedAtP = true;
+                        if (hasMatchingClosingQuote(s, valOrigin, n, qAtP)) {
+                            int afterEmpty = valOrigin + quoteAdvance(qAtP);
+                            if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                                out.appendFrom(s, srcMap, start, afterEmpty);
+                                return afterEmpty;
+                            }
+                        }
+                    } else {
+                        outerQuote = 0;
+                        valOrigin = peelTripleEscapedQuote(s, p, n);
+                    }
+                } else {
+                    if (qAtP != 0) {
+                        int afterQ = p + quoteAdvance(qAtP);
+                        if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                            int afterEmpty = afterQ + quoteAdvance(qAtP);
+                            if (afterEmpty >= n
+                                    || isClosingQuoteRightBoundary(s, afterEmpty, n, true)
+                                    || hasMatchingClosingQuote(s, afterEmpty, n, enclosing)) {
+                                out.appendFrom(s, srcMap, start, afterEmpty);
+                                return afterEmpty;
+                            }
+                        }
+                        outerQuote = qAtP;
+                        valOrigin = skipHorizontalWs(s, afterQ, n);
+                        innerQuoteInsideEnclosing = true;
+                    } else {
+                        outerQuote = enclosing;
+                        valOrigin = peelTripleEscapedQuote(s, p, n);
                     }
                 }
-                int outerQuote = qm;
-                int valOrigin = p + quoteAdvance(qm);
-                if (qm == 0 && p + 3 < n
-                        && s.charAt(p) == '\\'
-                        && s.charAt(p + 1) == '\\'
-                        && s.charAt(p + 2) == '\\'
-                        && (s.charAt(p + 3) == '"' || s.charAt(p + 3) == '\'')) {
-                    valOrigin = p + 4;
-                }
-                if (outerQuote == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
+                if (qAtP == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
                     out.appendFrom(s, srcMap, start, valOrigin);
                     return valOrigin;
                 }
@@ -664,159 +760,490 @@ public final class LinearSecretScrubber {
                     int afterScheme = valOrigin + schemeLen;
                     int afterWs = skipHorizontalWs(s, afterScheme, n);
                     if (afterWs > afterScheme) {
-                        int quoteMode = outerQuote;
-                        int valStart = afterWs;
-                        boolean fallbackSingleQuote = singleQuoteOnUnquotedKey;
-                        if (outerQuote == 0) {
-                            int innerQ = detectQuoteMode(s, afterWs, n);
-                            if (innerQ != 0) {
-                                int afterInnerQ = afterWs + quoteAdvance(innerQ);
-                                if (isClosingQuoteRightBoundary(s, afterInnerQ, n, true)) {
-                                    out.appendFrom(s, srcMap, start, afterWs);
-                                    return afterWs;
-                                }
-                                int nextInnerQ = detectQuoteMode(s, afterInnerQ, n);
-                                if (nextInnerQ != 0) {
-                                    if (isClosingQuoteRightBoundary(
-                                            s, afterInnerQ + quoteAdvance(nextInnerQ), n, true)) {
-                                        out.appendFrom(s, srcMap, start, afterWs);
-                                        return afterWs;
-                                    }
-                                    quoteMode = nextInnerQ;
-                                    valStart = afterInnerQ + quoteAdvance(nextInnerQ);
-                                } else {
-                                    quoteMode = innerQ;
-                                    valStart = afterInnerQ;
-                                    fallbackSingleQuote = true;
-                                }
-                            }
-                        }
-                        int valEnd = scanAuthCredentialValue(
-                                s, valStart, n, quoteMode, isDigest, isMultiParamCapable,
-                                headerTag, keyTag, jwtTag);
-                        if (fallbackSingleQuote && quoteMode != 0
-                                && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
-                            valEnd = scanAuthCredentialValue(
-                                    s, valStart, n, 0, isDigest, isMultiParamCapable,
-                                    headerTag, keyTag, jwtTag);
-                        }
-                        if (valEnd > valStart) {
-                            out.appendFrom(s, srcMap, start, valStart);
-                            out.appendTag(headerTag);
-                            return valEnd;
-                        }
-                        out.appendFrom(s, srcMap, start, valStart);
-                        return valStart;
+                        return matchAuthCredentialAfterScheme(
+                                s, srcMap, start, afterWs, n, out, headerTag, keyTag, jwtTag,
+                                activeQuoteRef, enclosing, outerQuote, openedAtP,
+                                innerQuoteInsideEnclosing, isDigest, isMultiParamCapable);
+                    }
+                    if (openedAtP) {
+                        activeQuoteRef[0] = outerQuote;
                     }
                     out.appendFrom(s, srcMap, start, afterWs);
                     return afterWs;
                 }
-                int firstTokEnd = scanAuthValue(s, valOrigin, n, outerQuote);
+                int firstTokEnd = scanAuthValue(s, valOrigin, n, outerQuote, headerTag, keyTag, jwtTag);
                 if (firstTokEnd > valOrigin) {
                     int afterFirstWs = skipHorizontalWs(s, firstTokEnd, n);
                     if (afterFirstWs > firstTokEnd
                             && looksLikeCustomAuthScheme(s, valOrigin, firstTokEnd)
                             && !startsWithHeaderKeywordColon(s, afterFirstWs, n)) {
-                        int credQuote = outerQuote;
-                        int credStart = afterFirstWs;
-                        boolean fallbackCredQuote = singleQuoteOnUnquotedKey;
-                        if (outerQuote == 0) {
-                            int innerQ = detectQuoteMode(s, afterFirstWs, n);
-                            if (innerQ != 0) {
-                                int afterInnerQ = afterFirstWs + quoteAdvance(innerQ);
-                                if (isClosingQuoteRightBoundary(s, afterInnerQ, n, true)) {
-                                    out.appendFrom(s, srcMap, start, afterFirstWs);
-                                    return afterFirstWs;
-                                }
-                                int nextInnerQ = detectQuoteMode(s, afterInnerQ, n);
-                                if (nextInnerQ != 0) {
-                                    if (isClosingQuoteRightBoundary(
-                                            s, afterInnerQ + quoteAdvance(nextInnerQ), n, true)) {
-                                        out.appendFrom(s, srcMap, start, afterFirstWs);
-                                        return afterFirstWs;
-                                    }
-                                    credQuote = nextInnerQ;
-                                    credStart = afterInnerQ + quoteAdvance(nextInnerQ);
-                                } else {
-                                    credQuote = innerQ;
-                                    credStart = afterInnerQ;
-                                    fallbackCredQuote = true;
-                                }
-                            }
-                        }
-                        int credEnd = scanAuthCredentialValue(
-                                s, credStart, n, credQuote, false, true,
-                                headerTag, keyTag, jwtTag);
-                        if (fallbackCredQuote && credQuote != 0
-                                && !hasMatchingClosingQuote(s, credEnd, n, credQuote)) {
-                            credEnd = scanAuthCredentialValue(
-                                    s, credStart, n, 0, false, true,
-                                    headerTag, keyTag, jwtTag);
-                        }
-                        if (credEnd > credStart) {
-                            out.appendFrom(s, srcMap, start, credStart);
-                            out.appendTag(headerTag);
-                            return credEnd;
-                        }
-                        out.appendFrom(s, srcMap, start, credStart);
-                        return credStart;
+                        return matchAuthCredentialAfterScheme(
+                                s, srcMap, start, afterFirstWs, n, out, headerTag, keyTag, jwtTag,
+                                activeQuoteRef, enclosing, outerQuote, openedAtP,
+                                innerQuoteInsideEnclosing, false, true);
                     }
-                    if (singleQuoteOnUnquotedKey && outerQuote != 0
+                    if (enclosing != 0 && !innerQuoteInsideEnclosing
                             && !hasMatchingClosingQuote(s, firstTokEnd, n, outerQuote)) {
-                        firstTokEnd = scanAuthValue(s, valOrigin, n, 0);
+                        int unquotedEnd = scanAuthValue(s, valOrigin, n, 0, headerTag, keyTag, jwtTag);
+                        if (unquotedEnd > valOrigin) {
+                            firstTokEnd = unquotedEnd;
+                        }
                     }
-                    if (firstTokEnd > valOrigin) {
-                        out.appendFrom(s, srcMap, start, valOrigin);
-                        out.appendTag(headerTag);
-                        return firstTokEnd;
+                    if (enclosing == 0) {
+                        if (openedAtP && hasMatchingClosingQuote(s, firstTokEnd, n, outerQuote)) {
+                            int afterClose = firstTokEnd + quoteAdvance(outerQuote);
+                            if (startsConcatSegment(s, afterClose, n, headerTag, keyTag, jwtTag)) {
+                                int concatEnd = scanConcatContinuationEnd(
+                                        s, afterClose, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                                out.appendFrom(s, srcMap, start, p);
+                                out.appendTag(headerTag);
+                                return concatEnd;
+                            }
+                            activeQuoteRef[0] = outerQuote;
+                        } else if (openedAtP) {
+                            activeQuoteRef[0] = outerQuote;
+                        } else if (outerQuote == 0 && startsConcatSegment(s, firstTokEnd, n, headerTag, keyTag, jwtTag)) {
+                            int concatEnd = scanConcatContinuationEnd(
+                                    s, firstTokEnd, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                            out.appendFrom(s, srcMap, start, valOrigin);
+                            out.appendTag(headerTag);
+                            return concatEnd;
+                        }
                     }
+                    out.appendFrom(s, srcMap, start, valOrigin);
+                    out.appendTag(headerTag);
+                    return firstTokEnd;
+                }
+                if (openedAtP) {
+                    activeQuoteRef[0] = outerQuote;
                 }
                 out.appendFrom(s, srcMap, start, valOrigin);
                 return valOrigin;
             }
-            out.appendFrom(s, srcMap, start, p);
-            return p;
+            out.appendFrom(s, srcMap, start, start + 13);
+            return start + 13;
         }
         if (s.regionMatches(true, start, "bearer", 0, 6)) {
             int afterScheme = start + 6;
             int afterWs = skipHorizontalWs(s, afterScheme, n);
             if (afterWs > afterScheme) {
-                int p = afterWs;
-                int qm = detectQuoteMode(s, p, n);
-                boolean singleQuote = false;
-                if (qm != 0) {
-                    int afterQ = p + quoteAdvance(qm);
-                    if (isClosingQuoteRightBoundary(s, afterQ, n, true)) {
-                        out.appendFrom(s, srcMap, start, p);
-                        return p;
-                    }
-                    int nextQ = detectQuoteMode(s, afterQ, n);
-                    if (nextQ != 0) {
-                        if (isClosingQuoteRightBoundary(s, afterQ + quoteAdvance(nextQ), n, true)) {
-                            out.appendFrom(s, srcMap, start, p);
-                            return p;
-                        }
-                        p = afterQ;
-                        qm = nextQ;
-                    } else {
-                        singleQuote = true;
-                    }
-                }
-                int valStart = p + quoteAdvance(qm);
-                int valEnd = scanAuthValue(s, valStart, n, qm);
-                if (singleQuote && !hasMatchingClosingQuote(s, valEnd, n, qm)) {
-                    valEnd = scanAuthValue(s, valStart, n, 0);
-                }
-                if (looksLikeBearerToken(s, valStart, valEnd, redactAllLength8BareBearerTokens)) {
-                    out.appendFrom(s, srcMap, start, valStart);
-                    out.appendTag(headerTag);
-                    return valEnd;
-                }
+                return matchSingleTokenHeaderValue(
+                        s, srcMap, start, afterWs, n, out, headerTag, keyTag, jwtTag, activeQuoteRef,
+                        true, redactAllLength8BareBearerTokens);
             }
             out.appendFrom(s, srcMap, start, afterWs);
             return afterWs;
         }
         return start;
+    }
+
+    private static int peelTripleEscapedQuote(String s, int p, int n) {
+        if (p + 3 < n
+                && s.charAt(p) == '\\'
+                && s.charAt(p + 1) == '\\'
+                && s.charAt(p + 2) == '\\'
+                && (s.charAt(p + 3) == '"' || s.charAt(p + 3) == '\'')) {
+            return p + 4;
+        }
+        return p;
+    }
+
+    private static int matchSingleTokenHeaderValue(
+            String s,
+            int[] srcMap,
+            int start,
+            int p,
+            int n,
+            TrackedBuilder out,
+            String headerTag,
+            String keyTag,
+            String jwtTag,
+            int[] activeQuoteRef,
+            boolean isBareBearer,
+            boolean redactAllLength8BareBearerTokens) {
+        int enclosing = activeQuoteRef[0];
+        int qAtP = detectQuoteMode(s, p, n);
+        if (enclosing != 0 && qAtP == enclosing) {
+            int afterClose = p + quoteAdvance(enclosing);
+            if (isClosingQuoteRightBoundary(s, afterClose, n, true)) {
+                out.appendFrom(s, srcMap, start, p);
+                return p;
+            }
+            // Bash concatenation ("X-API-Key: "value / "Bearer "value): outer quote closes here.
+            activeQuoteRef[0] = 0;
+            enclosing = 0;
+            p = afterClose;
+            qAtP = detectQuoteMode(s, p, n);
+        }
+        if (enclosing == 0) {
+            if (qAtP != 0) {
+                int afterQ = p + quoteAdvance(qAtP);
+                if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                    int afterEmpty = afterQ + quoteAdvance(qAtP);
+                    if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                        out.appendFrom(s, srcMap, start, afterEmpty);
+                        return afterEmpty;
+                    }
+                    int concatEnd = scanConcatContinuationEnd(
+                            s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                    if (!isBareBearer || looksLikeBearerToken(
+                            s, afterEmpty, concatEnd, redactAllLength8BareBearerTokens)) {
+                        out.appendFrom(s, srcMap, start, p);
+                        out.appendTag(headerTag);
+                        return concatEnd;
+                    }
+                    out.appendFrom(s, srcMap, start, concatEnd);
+                    return concatEnd;
+                }
+                int tokStart = skipHorizontalWs(s, afterQ, n);
+                if (hasMatchingClosingQuote(s, tokStart, n, qAtP)) {
+                    int afterEmpty = tokStart + quoteAdvance(qAtP);
+                    if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                        out.appendFrom(s, srcMap, start, afterEmpty);
+                        return afterEmpty;
+                    }
+                }
+                int valEnd = scanAuthValue(s, tokStart, n, qAtP, headerTag, keyTag, jwtTag);
+                if (hasMatchingClosingQuote(s, valEnd, n, qAtP)) {
+                    int afterClose = valEnd + quoteAdvance(qAtP);
+                    if (startsConcatSegment(s, afterClose, n, headerTag, keyTag, jwtTag)) {
+                        int concatEnd = scanConcatContinuationEnd(
+                                s, afterClose, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                        if (!isBareBearer || looksLikeBearerToken(
+                                s, tokStart, concatEnd, redactAllLength8BareBearerTokens)) {
+                            out.appendFrom(s, srcMap, start, p);
+                            out.appendTag(headerTag);
+                            return concatEnd;
+                        }
+                        out.appendFrom(s, srcMap, start, concatEnd);
+                        return concatEnd;
+                    }
+                }
+                if (valEnd > tokStart && (!isBareBearer || looksLikeBearerToken(
+                        s, tokStart, valEnd, redactAllLength8BareBearerTokens))) {
+                    activeQuoteRef[0] = qAtP;
+                    out.appendFrom(s, srcMap, start, afterQ);
+                    out.appendTag(headerTag);
+                    return valEnd;
+                }
+                activeQuoteRef[0] = qAtP;
+                out.appendFrom(s, srcMap, start, afterQ);
+                return afterQ;
+            }
+            int valEnd = scanAuthValue(s, p, n, 0, headerTag, keyTag, jwtTag);
+            if (valEnd > p) {
+                if (startsConcatSegment(s, valEnd, n, headerTag, keyTag, jwtTag)) {
+                    int concatEnd = scanConcatContinuationEnd(
+                            s, valEnd, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                    if (!isBareBearer || looksLikeBearerToken(
+                            s, p, concatEnd, redactAllLength8BareBearerTokens)) {
+                        out.appendFrom(s, srcMap, start, p);
+                        out.appendTag(headerTag);
+                        return concatEnd;
+                    }
+                    out.appendFrom(s, srcMap, start, concatEnd);
+                    return concatEnd;
+                }
+                if (!isBareBearer || looksLikeBearerToken(
+                        s, p, valEnd, redactAllLength8BareBearerTokens)) {
+                    out.appendFrom(s, srcMap, start, p);
+                    out.appendTag(headerTag);
+                    return valEnd;
+                }
+            }
+            out.appendFrom(s, srcMap, start, p);
+            return p;
+        }
+        // enclosing != 0 and qAtP != enclosing
+        if (qAtP != 0) {
+            int afterQ = p + quoteAdvance(qAtP);
+            if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                int afterEmpty = afterQ + quoteAdvance(qAtP);
+                if (afterEmpty >= n
+                        || isClosingQuoteRightBoundary(s, afterEmpty, n, true)
+                        || hasMatchingClosingQuote(s, afterEmpty, n, enclosing)) {
+                    out.appendFrom(s, srcMap, start, afterEmpty);
+                    return afterEmpty;
+                }
+                int afterSeg = scanAuthValue(s, afterEmpty, n, enclosing, headerTag, keyTag, jwtTag);
+                if (afterSeg > afterEmpty && (!isBareBearer || looksLikeBearerToken(
+                        s, afterEmpty, afterSeg, redactAllLength8BareBearerTokens))) {
+                    out.appendFrom(s, srcMap, start, afterEmpty);
+                    out.appendTag(headerTag);
+                    return afterSeg;
+                }
+                out.appendFrom(s, srcMap, start, afterEmpty);
+                return afterEmpty;
+            }
+            int tokStart = skipHorizontalWs(s, afterQ, n);
+            int valEnd = scanAuthValue(s, tokStart, n, qAtP, headerTag, keyTag, jwtTag);
+            if (!hasMatchingClosingQuote(s, valEnd, n, qAtP)) {
+                int fallbackEnd = scanAuthValue(s, tokStart, n, enclosing, headerTag, keyTag, jwtTag);
+                if (fallbackEnd > tokStart) {
+                    valEnd = fallbackEnd;
+                }
+            }
+            if (valEnd > tokStart && (!isBareBearer || looksLikeBearerToken(
+                    s, tokStart, valEnd, redactAllLength8BareBearerTokens))) {
+                out.appendFrom(s, srcMap, start, afterQ);
+                out.appendTag(headerTag);
+                return valEnd;
+            }
+            out.appendFrom(s, srcMap, start, afterQ);
+            return afterQ;
+        }
+        int valEnd = scanAuthValue(s, p, n, enclosing, headerTag, keyTag, jwtTag);
+        if (!hasMatchingClosingQuote(s, valEnd, n, enclosing)) {
+            int unquotedEnd = scanAuthValue(s, p, n, 0, headerTag, keyTag, jwtTag);
+            if (unquotedEnd > p) {
+                valEnd = unquotedEnd;
+            }
+        }
+        if (valEnd > p && (!isBareBearer || looksLikeBearerToken(
+                s, p, valEnd, redactAllLength8BareBearerTokens))) {
+            out.appendFrom(s, srcMap, start, p);
+            out.appendTag(headerTag);
+            return valEnd;
+        }
+        out.appendFrom(s, srcMap, start, p);
+        return p;
+    }
+
+    private static int matchAuthCredentialAfterScheme(
+            String s,
+            int[] srcMap,
+            int start,
+            int afterWs,
+            int n,
+            TrackedBuilder out,
+            String headerTag,
+            String keyTag,
+            String jwtTag,
+            int[] activeQuoteRef,
+            int enclosing,
+            int outerQuote,
+            boolean openedAtP,
+            boolean innerQuoteInsideEnclosing,
+            boolean isDigest,
+            boolean isMultiParamCapable) {
+        int valStart = afterWs;
+        int quoteMode = outerQuote;
+        boolean openedInnerAtCred = false;
+        boolean innerCredInsideEnclosing = false;
+        if (outerQuote == 0) {
+            int innerQ = detectQuoteMode(s, afterWs, n);
+            if (innerQ != 0) {
+                int afterInnerQ = afterWs + quoteAdvance(innerQ);
+                if (hasMatchingClosingQuote(s, afterInnerQ, n, innerQ)) {
+                    int afterEmpty = afterInnerQ + quoteAdvance(innerQ);
+                    if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                        out.appendFrom(s, srcMap, start, afterEmpty);
+                        return afterEmpty;
+                    }
+                    int concatEnd = scanConcatContinuationEnd(
+                            s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                    out.appendFrom(s, srcMap, start, afterWs);
+                    out.appendTag(headerTag);
+                    return concatEnd;
+                }
+                quoteMode = innerQ;
+                valStart = afterInnerQ;
+                openedInnerAtCred = true;
+            }
+        } else if (enclosing != 0 && !innerQuoteInsideEnclosing) {
+            int innerQ = detectQuoteMode(s, afterWs, n);
+            if (innerQ == enclosing) {
+                int afterClose = afterWs + quoteAdvance(enclosing);
+                if (isClosingQuoteRightBoundary(s, afterClose, n, true)) {
+                    out.appendFrom(s, srcMap, start, afterWs);
+                    return afterWs;
+                }
+                // Bash concat ("Authorization: Bearer "val or "Authorization: Digest "val)
+                activeQuoteRef[0] = 0;
+                enclosing = 0;
+                outerQuote = 0;
+                valStart = afterClose;
+                int nextQ = detectQuoteMode(s, valStart, n);
+                if (nextQ != 0) {
+                    int afterNextQ = valStart + quoteAdvance(nextQ);
+                    if (hasMatchingClosingQuote(s, afterNextQ, n, nextQ)) {
+                        int afterEmpty = afterNextQ + quoteAdvance(nextQ);
+                        if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                            out.appendFrom(s, srcMap, start, afterEmpty);
+                            return afterEmpty;
+                        }
+                        int concatEnd = scanConcatContinuationEnd(
+                                s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                        out.appendFrom(s, srcMap, start, valStart);
+                        out.appendTag(headerTag);
+                        return concatEnd;
+                    }
+                    quoteMode = nextQ;
+                    valStart = afterNextQ;
+                    openedInnerAtCred = true;
+                } else {
+                    quoteMode = 0;
+                }
+            } else if (innerQ != 0) {
+                int afterInnerQ = afterWs + quoteAdvance(innerQ);
+                if (hasMatchingClosingQuote(s, afterInnerQ, n, innerQ)) {
+                    int afterEmpty = afterInnerQ + quoteAdvance(innerQ);
+                    if (afterEmpty >= n
+                            || isClosingQuoteRightBoundary(s, afterEmpty, n, true)
+                            || hasMatchingClosingQuote(s, afterEmpty, n, enclosing)) {
+                        out.appendFrom(s, srcMap, start, afterEmpty);
+                        return afterEmpty;
+                    }
+                }
+                quoteMode = innerQ;
+                valStart = afterInnerQ;
+                innerCredInsideEnclosing = true;
+            }
+        }
+        int scanStart = (openedInnerAtCred || innerCredInsideEnclosing)
+                ? skipHorizontalWs(s, valStart, n)
+                : valStart;
+        if (openedInnerAtCred && hasMatchingClosingQuote(s, scanStart, n, quoteMode)) {
+            int afterEmpty = scanStart + quoteAdvance(quoteMode);
+            if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                out.appendFrom(s, srcMap, start, afterEmpty);
+                return afterEmpty;
+            }
+        }
+        int valEnd = scanAuthCredentialValue(
+                s, scanStart, n, quoteMode, isDigest, isMultiParamCapable,
+                headerTag, keyTag, jwtTag);
+        if (enclosing != 0 && !innerQuoteInsideEnclosing && !innerCredInsideEnclosing
+                && !isDigest && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
+            int unquotedEnd = scanAuthCredentialValue(
+                    s, scanStart, n, 0, false, isMultiParamCapable,
+                    headerTag, keyTag, jwtTag);
+            if (unquotedEnd > scanStart) {
+                valEnd = unquotedEnd;
+            }
+        }
+        if (enclosing == 0 && !isDigest) {
+            if (openedInnerAtCred && hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
+                int afterClose = valEnd + quoteAdvance(quoteMode);
+                if (startsConcatSegment(s, afterClose, n, headerTag, keyTag, jwtTag)) {
+                    int concatEnd = scanConcatContinuationEnd(
+                            s, afterClose, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                    out.appendFrom(s, srcMap, start, afterWs);
+                    out.appendTag(headerTag);
+                    return concatEnd;
+                }
+                activeQuoteRef[0] = quoteMode;
+            } else if (openedInnerAtCred) {
+                activeQuoteRef[0] = quoteMode;
+            } else if (openedAtP) {
+                activeQuoteRef[0] = outerQuote;
+            } else if (quoteMode == 0 && valEnd > scanStart && startsConcatSegment(s, valEnd, n, headerTag, keyTag, jwtTag)) {
+                int concatEnd = scanConcatContinuationEnd(
+                        s, valEnd, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                out.appendFrom(s, srcMap, start, valStart);
+                out.appendTag(headerTag);
+                return concatEnd;
+            }
+        } else if (openedAtP) {
+            activeQuoteRef[0] = outerQuote;
+        }
+        if (valEnd > scanStart) {
+            out.appendFrom(s, srcMap, start, valStart);
+            out.appendTag(headerTag);
+            return valEnd;
+        }
+        out.appendFrom(s, srcMap, start, valStart);
+        return valStart;
+    }
+
+    private static boolean startsConcatSegment(
+            String s, int pos, int n, String headerTag, String keyTag, String jwtTag) {
+        if (pos >= n) {
+            return false;
+        }
+        if (detectQuoteMode(s, pos, n) != 0 || matchedTagLen(s, pos, headerTag, keyTag, jwtTag) > 0) {
+            return true;
+        }
+        char c = s.charAt(pos);
+        if (c <= ' ' || c == '\u007F' || isLiteralEscapedWhitespace(s, pos, n)) {
+            return false;
+        }
+        return c != ',' && c != ';' && c != '}' && c != '{'
+                && c != ']' && c != '[' && c != ')' && c != '<' && c != '>'
+                && c != '|' && c != '&';
+    }
+
+    private static int scanConcatContinuationEnd(
+            String s,
+            int pos,
+            int n,
+            String headerTag,
+            String keyTag,
+            String jwtTag,
+            int[] activeQuoteRef) {
+        int end = pos;
+        while (end < n) {
+            int segQ = detectQuoteMode(s, end, n);
+            if (segQ != 0) {
+                int afterQ = end + quoteAdvance(segQ);
+                int closePos = scanQuotedSegmentClose(s, afterQ, n, segQ);
+                if (hasMatchingClosingQuote(s, closePos, n, segQ)) {
+                    end = closePos + quoteAdvance(segQ);
+                    continue;
+                }
+                activeQuoteRef[0] = 0;
+                return closePos;
+            }
+            if (startsConcatSegment(s, end, n, headerTag, keyTag, jwtTag)) {
+                int next = scanAuthValue(s, end, n, 0, headerTag, keyTag, jwtTag);
+                if (next <= end) {
+                    break;
+                }
+                end = next;
+                continue;
+            }
+            break;
+        }
+        activeQuoteRef[0] = 0;
+        return end;
+    }
+
+    private static int scanQuotedSegmentClose(String s, int p, int n, int quoteMode) {
+        while (p < n) {
+            char c = s.charAt(p);
+            if (c == '\r' || c == '\n' || c == '\u0000' || isLiteralEscapedWhitespace(s, p, n)) {
+                return p;
+            }
+            if (quoteMode == 1 || quoteMode == 2) {
+                char q = (quoteMode == 1) ? '"' : '\'';
+                if (c == q) {
+                    return p;
+                }
+                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == q || s.charAt(p + 1) == '\\')) {
+                    p += 2;
+                    continue;
+                }
+            } else {
+                char q = (quoteMode == 3) ? '"' : '\'';
+                if (c == '\\') {
+                    int bs = 1;
+                    while (p + bs < n && s.charAt(p + bs) == '\\') {
+                        bs++;
+                    }
+                    if (p + bs < n && s.charAt(p + bs) == q) {
+                        if ((bs & 3) == 1) {
+                            return p + bs - 1;
+                        }
+                        p += bs + 1;
+                        continue;
+                    }
+                    p += bs;
+                    continue;
+                }
+            }
+            p++;
+        }
+        return n;
     }
 
     private static boolean startsWithHeaderKeywordColon(String s, int pos, int n) {
@@ -850,7 +1277,7 @@ public final class LinearSecretScrubber {
         if (forceMultiParam) {
             return scanLineOrQuotedHeaderValue(s, credStart, n, quoteMode, headerTag, keyTag, jwtTag);
         }
-        int singleEnd = scanAuthValue(s, credStart, n, quoteMode);
+        int singleEnd = scanAuthValue(s, credStart, n, quoteMode, headerTag, keyTag, jwtTag);
         if (!allowMultiParamUpgrade || singleEnd <= credStart) {
             return singleEnd;
         }
@@ -928,56 +1355,169 @@ public final class LinearSecretScrubber {
             TrackedBuilder out,
             String headerTag,
             String keyTag,
-            String jwtTag) {
-        int afterKey = skipOptionalQuote(s, start + nameLen, n);
+            String jwtTag,
+            int[] activeQuoteRef) {
+        int keyCloseQ = detectQuoteMode(s, start + nameLen, n);
+        int afterKey = start + nameLen + quoteAdvance(keyCloseQ);
         int p = skipHorizontalWs(s, afterKey, n);
         if (p < n && s.charAt(p) == ':') {
+            if (keyCloseQ != 0 && keyCloseQ == activeQuoteRef[0]) {
+                activeQuoteRef[0] = 0;
+            }
             p = skipHorizontalWs(s, p + 1, n);
-            boolean unquotedKey = (afterKey == start + nameLen);
-            int qm = detectQuoteMode(s, p, n);
-            boolean singleQuoteOnUnquotedKey = false;
-            if (qm != 0) {
-                int afterQ = p + quoteAdvance(qm);
-                if (isClosingQuoteRightBoundary(s, afterQ, n, unquotedKey)) {
+            int enclosing = activeQuoteRef[0];
+            int qAtP = detectQuoteMode(s, p, n);
+            if (enclosing != 0 && qAtP == enclosing) {
+                int afterClose = p + quoteAdvance(enclosing);
+                if (isClosingQuoteRightBoundary(s, afterClose, n, true)) {
                     out.appendFrom(s, srcMap, start, p);
                     return p;
                 }
-                if (unquotedKey) {
-                    int nextQ = detectQuoteMode(s, afterQ, n);
-                    if (nextQ != 0) {
-                        if (isClosingQuoteRightBoundary(s, afterQ + quoteAdvance(nextQ), n, true)) {
-                            out.appendFrom(s, srcMap, start, p);
-                            return p;
+                // Bash concat ("Cookie: "sid=...): close outer quote, scan single shell arg token.
+                activeQuoteRef[0] = 0;
+                int nextQ = detectQuoteMode(s, afterClose, n);
+                if (nextQ != 0) {
+                    int afterNextQ = afterClose + quoteAdvance(nextQ);
+                    if (hasMatchingClosingQuote(s, afterNextQ, n, nextQ)) {
+                        int afterEmpty = afterNextQ + quoteAdvance(nextQ);
+                        if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                            out.appendFrom(s, srcMap, start, afterEmpty);
+                            return afterEmpty;
                         }
-                        p = afterQ;
-                        qm = nextQ;
-                    } else {
-                        singleQuoteOnUnquotedKey = true;
+                        int concatEnd = scanConcatContinuationEnd(
+                                s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                        out.appendFrom(s, srcMap, start, afterClose);
+                        out.appendTag(headerTag);
+                        return concatEnd;
+                    }
+                    int valEnd = scanLineOrQuotedHeaderValue(
+                            s, afterNextQ, n, nextQ, headerTag, keyTag, jwtTag);
+                    if (hasMatchingClosingQuote(s, valEnd, n, nextQ)) {
+                        int afterSegClose = valEnd + quoteAdvance(nextQ);
+                        if (startsConcatSegment(s, afterSegClose, n, headerTag, keyTag, jwtTag)) {
+                            int concatEnd = scanConcatContinuationEnd(
+                                    s, afterSegClose, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                            out.appendFrom(s, srcMap, start, afterClose);
+                            out.appendTag(headerTag);
+                            return concatEnd;
+                        }
+                    }
+                    activeQuoteRef[0] = nextQ;
+                    if (valEnd > afterNextQ) {
+                        out.appendFrom(s, srcMap, start, afterNextQ);
+                        out.appendTag(headerTag);
+                        return valEnd;
+                    }
+                    out.appendFrom(s, srcMap, start, afterNextQ);
+                    return afterNextQ;
+                }
+                int tokEnd = scanAuthValue(s, afterClose, n, 0, headerTag, keyTag, jwtTag);
+                if (tokEnd > afterClose) {
+                    if (startsConcatSegment(s, tokEnd, n, headerTag, keyTag, jwtTag)) {
+                        tokEnd = scanConcatContinuationEnd(
+                                s, tokEnd, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                    }
+                    out.appendFrom(s, srcMap, start, afterClose);
+                    out.appendTag(headerTag);
+                    return tokEnd;
+                }
+                out.appendFrom(s, srcMap, start, afterClose);
+                return afterClose;
+            }
+            if (enclosing == 0) {
+                if (qAtP != 0) {
+                    int afterQ = p + quoteAdvance(qAtP);
+                    if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                        int afterEmpty = afterQ + quoteAdvance(qAtP);
+                        int afterEmptyWs = skipHorizontalWs(s, afterEmpty, n);
+                        if (afterEmptyWs < n && s.charAt(afterEmptyWs) == ';') {
+                            int valEnd = scanLineOrQuotedHeaderValue(
+                                    s, afterEmptyWs, n, 0, headerTag, keyTag, jwtTag);
+                            out.appendFrom(s, srcMap, start, p);
+                            out.appendTag(headerTag);
+                            return valEnd;
+                        }
+                        if (!startsConcatSegment(s, afterEmpty, n, headerTag, keyTag, jwtTag)) {
+                            out.appendFrom(s, srcMap, start, afterEmpty);
+                            return afterEmpty;
+                        }
+                        int concatEnd = scanConcatContinuationEnd(
+                                s, afterEmpty, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                        concatEnd = scanLineOrQuotedHeaderValue(
+                                s, concatEnd, n, 0, headerTag, keyTag, jwtTag);
+                        out.appendFrom(s, srcMap, start, p);
+                        out.appendTag(headerTag);
+                        return concatEnd;
+                    }
+                    int valEnd = scanLineOrQuotedHeaderValue(
+                            s, afterQ, n, qAtP, headerTag, keyTag, jwtTag);
+                    if (hasMatchingClosingQuote(s, valEnd, n, qAtP)) {
+                        int afterInnerClose = valEnd + quoteAdvance(qAtP);
+                        int afterInnerWs = skipHorizontalWs(s, afterInnerClose, n);
+                        if (afterInnerWs < n && s.charAt(afterInnerWs) == ';') {
+                            int fullEnd = scanLineOrQuotedHeaderValue(
+                                    s, afterInnerWs, n, 0, headerTag, keyTag, jwtTag);
+                            out.appendFrom(s, srcMap, start, p);
+                            out.appendTag(headerTag);
+                            return fullEnd;
+                        }
+                        if (startsConcatSegment(s, afterInnerClose, n, headerTag, keyTag, jwtTag)) {
+                            int concatEnd = scanConcatContinuationEnd(
+                                    s, afterInnerClose, n, headerTag, keyTag, jwtTag, activeQuoteRef);
+                            concatEnd = scanLineOrQuotedHeaderValue(
+                                    s, concatEnd, n, 0, headerTag, keyTag, jwtTag);
+                            out.appendFrom(s, srcMap, start, p);
+                            out.appendTag(headerTag);
+                            return concatEnd;
+                        }
+                    }
+                    activeQuoteRef[0] = qAtP;
+                    if (valEnd > afterQ) {
+                        out.appendFrom(s, srcMap, start, afterQ);
+                        out.appendTag(headerTag);
+                        return valEnd;
+                    }
+                    out.appendFrom(s, srcMap, start, afterQ);
+                    return afterQ;
+                }
+                int valEnd = scanLineOrQuotedHeaderValue(s, p, n, 0, headerTag, keyTag, jwtTag);
+                if (valEnd > p) {
+                    out.appendFrom(s, srcMap, start, p);
+                    out.appendTag(headerTag);
+                    return valEnd;
+                }
+                out.appendFrom(s, srcMap, start, p);
+                return p;
+            }
+            // enclosing != 0 and qAtP != enclosing
+            if (qAtP != 0) {
+                int afterQ = p + quoteAdvance(qAtP);
+                if (hasMatchingClosingQuote(s, afterQ, n, qAtP)) {
+                    int afterEmpty = afterQ + quoteAdvance(qAtP);
+                    int afterEmptyWs = skipHorizontalWs(s, afterEmpty, n);
+                    if (afterEmptyWs >= n
+                            || s.charAt(afterEmptyWs) == '\r'
+                            || s.charAt(afterEmptyWs) == '\n'
+                            || s.charAt(afterEmptyWs) == '\u0000'
+                            || isLiteralEscapedWhitespace(s, afterEmptyWs, n)
+                            || hasMatchingClosingQuote(s, afterEmptyWs, n, enclosing)) {
+                        out.appendFrom(s, srcMap, start, afterEmpty);
+                        return afterEmpty;
                     }
                 }
             }
-            int valStart = p + quoteAdvance(qm);
-            int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, qm, headerTag, keyTag, jwtTag);
-            if (unquotedKey && qm != 0 && hasMatchingClosingQuote(s, valEnd, n, qm)) {
-                int afterInnerClose = valEnd + quoteAdvance(qm);
-                if (afterInnerClose < n && s.charAt(afterInnerClose) == ';') {
-                    valStart = p;
-                    valEnd = scanLineOrQuotedHeaderValue(
-                            s, afterInnerClose, n, 0, headerTag, keyTag, jwtTag);
-                }
-            } else if (singleQuoteOnUnquotedKey && !hasMatchingClosingQuote(s, valEnd, n, qm)) {
-                valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, 0, headerTag, keyTag, jwtTag);
-            }
-            if (valEnd > valStart) {
-                out.appendFrom(s, srcMap, start, valStart);
+            int valEnd = scanLineOrQuotedHeaderValue(
+                    s, p, n, enclosing, headerTag, keyTag, jwtTag);
+            if (valEnd > p) {
+                out.appendFrom(s, srcMap, start, p);
                 out.appendTag(headerTag);
                 return valEnd;
             }
-            out.appendFrom(s, srcMap, start, valStart);
-            return valStart;
+            out.appendFrom(s, srcMap, start, p);
+            return p;
         }
-        out.appendFrom(s, srcMap, start, p);
-        return p;
+        out.appendFrom(s, srcMap, start, start + nameLen);
+        return start + nameLen;
     }
 
     private static int matchKnownAuthScheme(String s, int p, int n) {
@@ -1071,7 +1611,8 @@ public final class LinearSecretScrubber {
         return p;
     }
 
-    private static int scanAuthValue(String s, int p, int n, int quoteMode) {
+    private static int scanAuthValue(
+            String s, int p, int n, int quoteMode, String headerTag, String keyTag, String jwtTag) {
         while (p < n) {
             char c = s.charAt(p);
             if (c <= ' ' || c == '\u007F' || isLiteralEscapedWhitespace(s, p, n)) {
@@ -1104,6 +1645,11 @@ public final class LinearSecretScrubber {
                     continue;
                 }
             } else {
+                int skipTagLen = matchedTagLen(s, p, headerTag, keyTag, jwtTag);
+                if (skipTagLen > 0) {
+                    p += skipTagLen;
+                    continue;
+                }
                 if (c == '\\') {
                     int bs = 1;
                     while (p + bs < n && s.charAt(p + bs) == '\\') {
@@ -1127,7 +1673,8 @@ public final class LinearSecretScrubber {
                     continue;
                 }
                 if (c == '"' || c == '\'' || c == ',' || c == ';' || c == '}' || c == '{'
-                        || c == ']' || c == '[' || c == ')' || c == '<' || c == '>') {
+                        || c == ']' || c == '[' || c == ')' || c == '<' || c == '>'
+                        || c == '|' || c == '&') {
                     break;
                 }
             }
@@ -1214,6 +1761,10 @@ public final class LinearSecretScrubber {
                     p += bs;
                     continue;
                 }
+                if (p > start && (s.charAt(p - 1) == ' ' || s.charAt(p - 1) == '\t')
+                        && startsCliFlagOrUrl(s, p, n)) {
+                    break;
+                }
                 if (c == '}' || c == ']' || c == '<' || c == '>') {
                     break;
                 }
@@ -1274,6 +1825,18 @@ public final class LinearSecretScrubber {
         return n;
     }
 
+    private static boolean startsCliFlagOrUrl(String s, int p, int n) {
+        char c = s.charAt(p);
+        if (c == '-') {
+            if (p + 1 < n && isAsciiAlpha(s.charAt(p + 1))) {
+                return true;
+            }
+            return p + 2 < n && s.charAt(p + 1) == '-' && isAsciiAlpha(s.charAt(p + 2));
+        }
+        return s.regionMatches(true, p, "https://", 0, 8)
+                || s.regionMatches(true, p, "http://", 0, 7);
+    }
+
     private static int matchedTagLen(String s, int p, String headerTag, String keyTag, String jwtTag) {
         if (headerTag != null && !headerTag.isEmpty() && s.startsWith(headerTag, p)) {
             return headerTag.length();
@@ -1283,6 +1846,9 @@ public final class LinearSecretScrubber {
         }
         if (jwtTag != null && !jwtTag.isEmpty() && s.startsWith(jwtTag, p)) {
             return jwtTag.length();
+        }
+        if (s.startsWith("[EMAIL_REDACTED]", p)) {
+            return 16;
         }
         return 0;
     }

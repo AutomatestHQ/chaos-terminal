@@ -203,7 +203,7 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"r5-dbl-esc-auth-bearer", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [REDACTED]\\\"}" , "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [REDACTED_SECRET]\\\"}"} ,
             {"r5-dbl-esc-auth-digest", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED]\\\"}" , "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED_SECRET]\\\"}"} ,
             {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key: \"[REDACTED] https://api.example.com/v1", "curl -H \"X-API-Key: \"[REDACTED_SECRET] https://api.example.com/v1"},
-            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED]", "curl -H \"Cookie: \"[REDACTED_SECRET]"},
+            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED] https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED_SECRET] https://api.example.com/v1"},
             {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[REDACTED]\"", "\"foo!\"X-API-Key: \"[REDACTED_SECRET]\""},
             {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[REDACTED]\"", "\"foo!\"Cookie: \"[REDACTED_SECRET]\""},
             {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\"", "\"foo!\"Authorization: \"Digest [REDACTED_SECRET]\""},
@@ -216,7 +216,22 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"r6-post-space-bearer-quoted", "\"foo \"Bearer \"myval99887766\"", "\"foo \"Bearer \"[REDACTED]\"", "\"foo \"Bearer \"[REDACTED_SECRET]\""},
             {"r6-bash-mixed-bearer-ds", "curl -H \"Bearer \"'myval99887766'", "curl -H \"Bearer \"'[REDACTED]'", "curl -H \"Bearer \"'[REDACTED_SECRET]'"},
             {"r6-bash-same-xapikey-dd", "curl -H \"X-API-Key: \"\"myval99887766\"", "curl -H \"X-API-Key: \"\"[REDACTED]\"", "curl -H \"X-API-Key: \"\"[REDACTED_SECRET]\""},
-            {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[REDACTED]\"", "curl -H \"Cookie: \"\"[REDACTED_SECRET]\""}
+            {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[REDACTED]\"", "curl -H \"Cookie: \"\"[REDACTED_SECRET]\""},
+            // Pivot-R1 P1-1..P1-4, P2-1, P2-2 regressions across HUD & OCR
+            {"pr1-json-auth-leading-semi", "{\"Authorization\": \";secret99887766\", \"ok\": true}", "{\"Authorization\": \"[REDACTED]\", \"ok\": true}", "{\"Authorization\": \"[REDACTED_SECRET]\", \"ok\": true}"},
+            {"pr1-json-cookie-leading-semi", "{\"Cookie\": \";sid=secret99887766\", \"ok\": true}", "{\"Cookie\": \"[REDACTED]\", \"ok\": true}", "{\"Cookie\": \"[REDACTED_SECRET]\", \"ok\": true}"},
+            {"pr1-json-xapikey-leading-comma", "{\"X-API-Key\": \",secret99887766\", \"ok\": true}", "{\"X-API-Key\": \"[REDACTED]\", \"ok\": true}", "{\"X-API-Key\": \"[REDACTED_SECRET]\", \"ok\": true}"},
+            {"pr1-auth-quoted-leading-space-basic", "Authorization: \" Basic dXNlcjpwYXNzMTIz\"", "Authorization: \" Basic [REDACTED]\"", "Authorization: \" Basic [REDACTED_SECRET]\""},
+            {"pr1-empty-inner-cookie-sq-dq", "curl -H 'Cookie: \"\"' https://api.example.com/v1", "curl -H 'Cookie: \"\"' https://api.example.com/v1", "curl -H 'Cookie: \"\"' https://api.example.com/v1"},
+            {"pr1-empty-inner-json-xapikey", "{\"header\": \"X-API-Key: \\\"\\\"\",\"ok\": true}", "{\"header\": \"X-API-Key: \\\"\\\"\",\"ok\": true}", "{\"header\": \"X-API-Key: \\\"\\\"\",\"ok\": true}"},
+            {"pr1-bash-concat-cookie-header", "curl -H \"Cookie: \"sid=abc12345 --header \"Accept: application/json\"", "curl -H \"Cookie: \"[REDACTED] --header \"Accept: application/json\"", "curl -H \"Cookie: \"[REDACTED_SECRET] --header \"Accept: application/json\""},
+            {"pr1-bash-concat-auth-digest-hdr1", "curl -H \"Authorization: \"Digest username=alice, response=deadbeef --header \"Accept: application/json\"", "curl -H \"Authorization: \"Digest [REDACTED] --header \"Accept: application/json\"", "curl -H \"Authorization: \"Digest [REDACTED_SECRET] --header \"Accept: application/json\""},
+            {"pr1-bash-concat-xapikey-json-comma", "{\"a\":\"X-API-Key: \"myval99887766,\"b\":\"safe\"}", "{\"a\":\"X-API-Key: \"[REDACTED],\"b\":\"safe\"}", "{\"a\":\"X-API-Key: \"[REDACTED_SECRET],\"b\":\"safe\"}"},
+            {"pr1-hud-cookie-lit-nl-email", "Cookie: \\nalice@example.com", "Cookie: \\n[EMAIL_REDACTED]", "Cookie: \\nalice@example.com"},
+            {"pr1-hud-set-cookie-lit-tab-email", "Set-Cookie: sid=abc\\talice@example.com", "Set-Cookie: [REDACTED]\\t[EMAIL_REDACTED]", "Set-Cookie: [REDACTED_SECRET]\\talice@example.com"},
+            {"pr1-cookie-ws-before-semi", "curl -H 'Cookie: \"sid=abc12345\" ; auth=secret99887766' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED_SECRET]' https://api.example.com/v1"},
+            {"pr1-multi-seg-xapikey", "X-API-Key: 'part1'\"secret99887766\"", "X-API-Key: [REDACTED]", "X-API-Key: [REDACTED_SECRET]"},
+            {"pr1-multi-seg-auth-bearer", "Authorization: Bearer 'part1'\"secret99887766\"", "Authorization: Bearer [REDACTED]", "Authorization: Bearer [REDACTED_SECRET]"}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);

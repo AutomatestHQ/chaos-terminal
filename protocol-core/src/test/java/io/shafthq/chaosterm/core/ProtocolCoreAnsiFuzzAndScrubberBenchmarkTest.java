@@ -458,7 +458,7 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             // R5 P1-2: Bash concatenation & post-punctuation/space prior closing quotes
             {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key: \"[KEY] https://api.example.com/v1"},
             {"r5-bash-concat-xapikey-comma", "curl -H \"X-API-Key: \"myval99887766,next", "curl -H \"X-API-Key: \"[KEY],next"},
-            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[KEY]"},
+            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[KEY] https://api.example.com/v1"},
             {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[KEY]\""},
             {"r5-post-space-xapikey", "\"foo \"X-API-Key: \"myval99887766\"", "\"foo \"X-API-Key: \"[KEY]\""},
             {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[KEY]\""},
@@ -482,7 +482,38 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"r6-bash-mixed-auth-basic-ds", "curl -H \"Authorization: \"'Basic myval99887766'", "curl -H \"Authorization: \"'Basic [KEY]'"},
             {"r6-bash-mixed-auth-digest-ds", "curl -H \"Authorization: \"'Digest username=alice, response=deadbeef'", "curl -H \"Authorization: \"'Digest [KEY]'"},
             {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[KEY]\""},
-            {"r6-bash-same-set-cookie-dd", "curl -H \"Set-Cookie: \"\"sid=abc12345\"", "curl -H \"Set-Cookie: \"\"[KEY]\""}
+            {"r6-bash-same-set-cookie-dd", "curl -H \"Set-Cookie: \"\"sid=abc12345\"", "curl -H \"Set-Cookie: \"\"[KEY]\""},
+            // Pivot-R1 P1-1: quoted secrets starting with right-boundary chars (JSON & headers)
+            {"pr1-json-auth-leading-semi", "{\"Authorization\": \";secret99887766\", \"ok\": true}", "{\"Authorization\": \"[KEY]\", \"ok\": true}"},
+            {"pr1-json-cookie-leading-semi", "{\"Cookie\": \";sid=secret99887766\", \"ok\": true}", "{\"Cookie\": \"[KEY]\", \"ok\": true}"},
+            {"pr1-json-xapikey-leading-comma", "{\"X-API-Key\": \",secret99887766\", \"ok\": true}", "{\"X-API-Key\": \"[KEY]\", \"ok\": true}"},
+            {"pr1-auth-quoted-leading-space-basic", "Authorization: \" Basic dXNlcjpwYXNzMTIz\"", "Authorization: \" Basic [KEY]\""},
+            {"pr1-auth-quoted-leading-space-digest", "Authorization: \" Digest username=alice, response=deadbeef99\"", "Authorization: \" Digest [KEY]\""},
+            {"pr1-auth-bearer-leading-semi", "Authorization: Bearer \";secret99887766\"", "Authorization: Bearer \"[KEY]\""},
+            {"pr1-cookie-leading-space", "Cookie: \" sid=secret99887766\"", "Cookie: \"[KEY]\""},
+            {"pr1-xapikey-leading-space", "X-API-Key: \" secret99887766\"", "X-API-Key: \"[KEY]\""},
+            // Pivot-R1 P1-2: empty inner-quoted headers inside outer quotes
+            {"pr1-empty-inner-cookie-sq-dq", "curl -H 'Cookie: \"\"' https://api.example.com/v1", "curl -H 'Cookie: \"\"' https://api.example.com/v1"},
+            {"pr1-empty-inner-cookie-dq-sq", "curl -H \"Cookie: ''\" https://api.example.com/v1", "curl -H \"Cookie: ''\" https://api.example.com/v1"},
+            {"pr1-empty-inner-json-cookie", "{\"header\": \"Cookie: \\\"\\\"\",\"ok\": true}", "{\"header\": \"Cookie: \\\"\\\"\",\"ok\": true}"},
+            {"pr1-empty-inner-json-xapikey", "{\"header\": \"X-API-Key: \\\"\\\"\",\"ok\": true}", "{\"header\": \"X-API-Key: \\\"\\\"\",\"ok\": true}"},
+            {"pr1-empty-inner-json-auth", "{\"header\": \"Authorization: \\\"\\\"\",\"ok\": true}", "{\"header\": \"Authorization: \\\"\\\"\",\"ok\": true}"},
+            {"pr1-empty-inner-auth-bearer", "curl -H 'Authorization: Bearer \"\"' https://api.example.com/v1", "curl -H 'Authorization: Bearer \"\"' https://api.example.com/v1"},
+            {"pr1-empty-inner-bare-bearer", "{\"msg\": \"Bearer ''\",\"ok\":\"safe\"}", "{\"msg\": \"Bearer ''\",\"ok\":\"safe\"}"},
+            // Pivot-R1 P1-3: Bash concat with later quote on same line
+            {"pr1-bash-concat-cookie-header", "curl -H \"Cookie: \"sid=abc12345 --header \"Accept: application/json\"", "curl -H \"Cookie: \"[KEY] --header \"Accept: application/json\""},
+            {"pr1-bash-concat-auth-digest-hdr1", "curl -H \"Authorization: \"Digest username=alice, response=deadbeef --header \"Accept: application/json\"", "curl -H \"Authorization: \"Digest [KEY] --header \"Accept: application/json\""},
+            {"pr1-bash-concat-auth-digest-hdr2", "curl -H \"Authorization: Digest \"username=alice, response=deadbeef --header \"Accept: application/json\"", "curl -H \"Authorization: Digest \"[KEY] --header \"Accept: application/json\""},
+            {"pr1-bash-concat-xapikey-json-comma", "{\"a\":\"X-API-Key: \"myval99887766,\"b\":\"safe\"}", "{\"a\":\"X-API-Key: \"[KEY],\"b\":\"safe\"}"},
+            {"pr1-bash-concat-auth-bearer-comma", "log(\"Authorization: Bearer \"myval99887766,\"ok\")", "log(\"Authorization: Bearer \"[KEY],\"ok\")"},
+            // Pivot-R1 P1-4a: Cookie with [EMAIL_REDACTED] must not double brackets
+            {"pr1-cookie-email-redacted-tag", "Cookie: [EMAIL_REDACTED]", "Cookie: [KEY]"},
+            // Pivot-R1 P2-1: Cookie with horizontal ws before ';'
+            {"pr1-cookie-ws-before-semi", "curl -H 'Cookie: \"sid=abc12345\" ; auth=secret99887766' https://api.example.com/v1", "curl -H 'Cookie: [KEY]' https://api.example.com/v1"},
+            {"pr1-cookie-unquoted-ws-before-semi", "Cookie: \"sid=abc12345\" ; auth=secret99887766", "Cookie: [KEY]"},
+            // Pivot-R1 P2-2: Multi-segment adjacent-quote Bash concat
+            {"pr1-multi-seg-xapikey", "X-API-Key: 'part1'\"secret99887766\"", "X-API-Key: [KEY]"},
+            {"pr1-multi-seg-auth-bearer", "Authorization: Bearer 'part1'\"secret99887766\"", "Authorization: Bearer [KEY]"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
@@ -557,15 +588,16 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
                 .as("50k repeated unclosed-quote whitespace stress must stay < 50ms (was %d ms)", msUnclosed)
                 .isLessThan(50L);
 
-        // 5,000-case deterministic fuzz gate: 0 2nd-pass idempotence errors & 0 TrackedScrubResult.sourceIndexAt errors
+        // 50,000-case deterministic fuzz gate: 0 2nd-pass idempotence errors & 0 TrackedScrubResult.sourceIndexAt errors
         String[] fuzzParts = {
             "Authorization:", "X-API-Key:", "Cookie:", "Set-Cookie:", "Bearer", "Basic", "Digest", "DPoP",
             "\"\"", "''", "\"'", "'\"", "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\\\\\\'",
             "sk-" + "99887766", "myval99887766", "sid=abc12345", "username=\"alice\"", "response=\\\"deadbeef\\\"",
-            " ", ",", ";", "}", "{", ")", "(", "https://api.example.com/v1", "next", "safe", "ok", "\n", "\\n"
+            " ", "\t", ",", ";", "&", "|", "}", "{", ")", "(", "--header", "https://api.example.com/v1",
+            "next", "safe", "ok", "[EMAIL_REDACTED]", "\n", "\\n", "\\t"
         };
         SplittableRandom fuzzRng = new SplittableRandom(0xC78F022L);
-        for (int iter = 0; iter < 5_000; iter++) {
+        for (int iter = 0; iter < 50_000; iter++) {
             int parts = 2 + fuzzRng.nextInt(9);
             StringBuilder fb = new StringBuilder(128);
             for (int p = 0; p < parts; p++) {

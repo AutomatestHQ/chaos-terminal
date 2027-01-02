@@ -311,6 +311,15 @@ public final class OntologyRcaHypothesisHudInspector {
         int i = 0;
         while (i < n) {
             char c = s.charAt(i);
+            if (c == '\\' && i + 1 < n) {
+                char next = s.charAt(i + 1);
+                if ((next == 'n' || next == 'r' || next == 't')
+                        && hasOddPrecedingBackslashes(s, i + 1)) {
+                    out.append(c).append(next);
+                    i += 2;
+                    continue;
+                }
+            }
             if (isEmailDelimiter(c)) {
                 out.append(c);
                 i++;
@@ -335,12 +344,23 @@ public final class OntologyRcaHypothesisHudInspector {
         return out.toString();
     }
 
+    private static boolean hasOddPrecedingBackslashes(String s, int idx) {
+        int bs = 0;
+        int k = idx - 1;
+        while (k >= 0 && s.charAt(k) == '\\') {
+            bs++;
+            k--;
+        }
+        return (bs & 1) == 1;
+    }
+
     private static boolean isEmailDelimiter(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+        return c <= ' ' || c == '\u007F'
                 || c == ',' || c == ';' || c == ':' || c == '='
                 || c == '(' || c == ')' || c == '[' || c == ']'
                 || c == '{' || c == '}' || c == '"' || c == '\''
-                || c == '<' || c == '>';
+                || c == '<' || c == '>' || c == '\\'
+                || c == '&' || c == '|';
     }
 
     private static boolean isTrailingPunct(char c) {
