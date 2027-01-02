@@ -242,7 +242,7 @@ public final class TerminalSessionHybridRagRecall {
     }
 
     private static boolean isMatchingOuterClosingQuote(String s, int keyStart, int valPos) {
-        if (keyStart <= 0) {
+        if (keyStart <= 0 || valPos >= s.length()) {
             return false;
         }
         char prev = s.charAt(keyStart - 1);
@@ -254,6 +254,31 @@ public final class TerminalSessionHybridRagRecall {
         while (k >= 0 && s.charAt(k) == '\\') {
             bs++;
             k--;
+        }
+        if (bs >= 2 && (bs & 1) == 0) {
+            return false;
+        }
+        if (k >= 0) {
+            char b = s.charAt(k);
+            if (b == '"' || b == '\'') {
+                return false;
+            }
+            boolean isEscapedWs = false;
+            if (b == 'n' || b == 'r' || b == 't') {
+                int escBs = 0;
+                int j = k - 1;
+                while (j >= 0 && s.charAt(j) == '\\') {
+                    escBs++;
+                    j--;
+                }
+                isEscapedWs = (escBs & 1) == 1;
+            }
+            boolean isAsciiAlnum = (b >= 'A' && b <= 'Z')
+                    || (b >= 'a' && b <= 'z')
+                    || (b >= '0' && b <= '9');
+            if (!isEscapedWs && (isAsciiAlnum || b == '_' || b == ')' || b == ']' || b == '}')) {
+                return false;
+            }
         }
         if (bs == 0) {
             return s.charAt(valPos) == prev;

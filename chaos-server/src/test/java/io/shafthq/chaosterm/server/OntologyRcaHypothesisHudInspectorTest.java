@@ -191,7 +191,14 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"r3-json-bare-bearer-ws-tail", "{\"msg\": \"Bearer " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Bearer [REDACTED] failed\"}", "{\"msg\": \"Bearer [REDACTED_SECRET] failed\"}"},
             {"r3-json-auth-bearer-ws-tail", "{\"msg\": \"Authorization: Bearer " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Authorization: Bearer [REDACTED] failed\"}", "{\"msg\": \"Authorization: Bearer [REDACTED_SECRET] failed\"}"},
             {"r3-json-xapikey-ws-tail", "{\"msg\": \"X-API-Key: " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"X-API-Key: [REDACTED] failed\"}", "{\"msg\": \"X-API-Key: [REDACTED_SECRET] failed\"}"},
-            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + " extra'", "curl -H 'Authorization: Bearer [REDACTED] extra'", "curl -H 'Authorization: Bearer [REDACTED_SECRET] extra'"}
+            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + " extra'", "curl -H 'Authorization: Bearer [REDACTED] extra'", "curl -H 'Authorization: Bearer [REDACTED_SECRET] extra'"},
+            // R4 P1-1 & P2-1 regressions + preemptive unclosed X-API-Key across HUD & OCR
+            {"r4-auth-esc-inner-bearer", "curl -H \"Authorization: \\\"Bearer myval99887766\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Bearer [REDACTED]\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Bearer [REDACTED_SECRET]\\\"\" https://api.example.com/v1"},
+            {"r4-auth-esc-inner-digest", "curl -H \"Authorization: \\\"Digest username=alice, response=deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Digest [REDACTED]\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Digest [REDACTED_SECRET]\\\"\" https://api.example.com/v1"},
+            {"r4-unclosed-xapikey-esc-inner", "curl -H \"X-API-Key: \\\"myval99887766\\\" extra", "curl -H \"X-API-Key: \\\"[REDACTED]\\\" extra", "curl -H \"X-API-Key: \\\"[REDACTED_SECRET]\\\" extra"},
+            {"r4-cookie-squote-inner-dquote", "curl -H 'Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED_SECRET]' https://api.example.com/v1"},
+            {"r4-cookie-dquote-inner-squote", "curl -H \"Cookie: 'sid=abc12345'; auth=xyz999888\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED_SECRET]' https://api.example.com/v1"}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);

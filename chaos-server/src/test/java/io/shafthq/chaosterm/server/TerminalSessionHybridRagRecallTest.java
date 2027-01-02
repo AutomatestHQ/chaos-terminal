@@ -240,7 +240,21 @@ public final class TerminalSessionHybridRagRecallTest {
             {"r3-json-auth-dpop-ws-tail", "{\"msg\": \"Authorization: DPoP " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"Authorization: DPoP [REDACTED] failed\"}"},
             {"r3-json-xapikey-ws-tail", "{\"msg\": \"X-API-Key: " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"X-API-Key: [REDACTED] failed\"}"},
             {"r3-curl-dquote-auth-ws-tail", "curl -H \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + " \"", "curl -H \"Authorization: Bearer [REDACTED] \""},
-            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk444 + "\\'" + tail444 + " extra'", "curl -H 'Authorization: Bearer [REDACTED] extra'"}
+            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk444 + "\\'" + tail444 + " extra'", "curl -H 'Authorization: Bearer [REDACTED] extra'"},
+            // R4 P1-1, P1-2, P2-1 + preemptive unclosed X-API-Key regressions
+            {"r4-auth-esc-inner-bearer", "curl -H \"Authorization: \\\"Bearer myval99887766\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Bearer [REDACTED]\\\"\" https://api.example.com/v1"},
+            {"r4-auth-esc-inner-squote-bearer", "curl -H 'Authorization: \\'Bearer myval99887766\\'' https://api.example.com/v1", "curl -H 'Authorization: \\'Bearer [REDACTED]\\'' https://api.example.com/v1"},
+            {"r4-auth-esc-inner-digest", "curl -H \"Authorization: \\\"Digest username=alice, response=deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Digest [REDACTED]\\\"\" https://api.example.com/v1"},
+            {"r4-unclosed-xapikey-esc-inner", "curl -H \"X-API-Key: \\\"myval99887766\\\" extra", "curl -H \"X-API-Key=[REDACTED] extra"},
+            {"r4-cookie-squote-inner-dquote", "curl -H 'Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' https://api.example.com/v1"},
+            {"r4-cookie-dquote-inner-squote", "curl -H \"Cookie: 'sid=abc12345'; auth=xyz999888\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1"},
+            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED]' https://api.example.com/v1"},
+            {"r4-rag-closing-quote-apikey", "\"foo\"api_key=\"myval99887766\"", "\"foo\"api_key=[REDACTED]"},
+            {"r4-rag-empty-quote-token", "\"\"token=\"myval99887766\"", "\"\"token=[REDACTED]"},
+            {"r4-rag-squote-password", "'done'password='myval99887766'", "'done'password=[REDACTED]"},
+            {"r4-rag-echo-secret", "echo \"ok\"secret=\"myval99887766\" next", "echo \"ok\"secret=[REDACTED] next"},
+            {"r4-rag-esc-quote-token", "\\\"foo\\\"token=\\\"myval99887766\\\"", "\\\"foo\\\"token=[REDACTED]"},
+            {"r4-rag-closing-quote-xapikey", "\"foo\"X-API-Key=\"myval99887766\"", "\"foo\"X-API-Key=[REDACTED]"}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);

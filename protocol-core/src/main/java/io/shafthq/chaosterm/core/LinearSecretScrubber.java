@@ -588,7 +588,8 @@ public final class LinearSecretScrubber {
                 if (inferredOuter && quoteMode != 0
                         && !isValidInferredOuterQuoteEnd(
                                 s, valStart, valEnd, n, quoteMode, closeCursorLimit, closeFoundPos)) {
-                    valEnd = scanAuthValue(s, valStart, n, 0);
+                    valStart = p + quoteAdvance(explicitQuote);
+                    valEnd = scanAuthValue(s, valStart, n, explicitQuote);
                 }
                 if (valEnd > valStart) {
                     out.appendFrom(s, srcMap, start, valStart);
@@ -619,11 +620,9 @@ public final class LinearSecretScrubber {
                     out.appendFrom(s, srcMap, start, p);
                     return p;
                 }
-                boolean escapedInnerInOuter = (precedingQuote == 1 || precedingQuote == 2)
-                        && explicitQuote == precedingQuote + 2;
-                boolean inferredOuter = (precedingQuote != 0 && (explicitQuote == 0 || escapedInnerInOuter));
+                boolean inferredOuter = (precedingQuote != 0 && explicitQuote == 0);
                 int outerQuote = inferredOuter ? precedingQuote : explicitQuote;
-                int valOrigin = inferredOuter ? p : (p + quoteAdvance(explicitQuote));
+                int valOrigin = p + quoteAdvance(explicitQuote);
                 if (explicitQuote == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
                     out.appendFrom(s, srcMap, start, valOrigin);
                     return valOrigin;
@@ -862,9 +861,7 @@ public final class LinearSecretScrubber {
                 out.appendFrom(s, srcMap, start, p);
                 return p;
             }
-            boolean escapedInnerInOuter = (precedingQuote == 1 || precedingQuote == 2)
-                    && explicitQuote == precedingQuote + 2;
-            boolean inferredOuter = (precedingQuote != 0 && (explicitQuote == 0 || escapedInnerInOuter));
+            boolean inferredOuter = (precedingQuote != 0);
             int quoteMode = inferredOuter ? precedingQuote : explicitQuote;
             int valStart = inferredOuter ? p : (p + quoteAdvance(explicitQuote));
             int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, quoteMode, headerTag, keyTag, jwtTag);

@@ -435,7 +435,20 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"r3-json-xapikey-ws-tail", "{\"msg\": \"X-API-Key: " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"X-API-Key: [KEY] failed\"}"},
             {"r3-curl-dquote-auth-ws-tail", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + " \"", "curl -H \"Authorization: Bearer [KEY] \""},
             {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + " extra'", "curl -H 'Authorization: Bearer [KEY] extra'"},
-            {"r3-esc-json-bare-bearer-ws-tail", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + " failed\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY] failed\\\"}"}
+            {"r3-esc-json-bare-bearer-ws-tail", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + " failed\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY] failed\\\"}"} ,
+            // R4 P1-1: escaped inner quote inside quoted Authorization preserves scheme parsing
+            {"r4-auth-esc-inner-bearer", "curl -H \"Authorization: \\\"Bearer myval99887766\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Bearer [KEY]\\\"\" https://api.example.com/v1"},
+            {"r4-auth-esc-inner-squote-bearer", "curl -H 'Authorization: \\'Bearer myval99887766\\'' https://api.example.com/v1", "curl -H 'Authorization: \\'Bearer [KEY]\\'' https://api.example.com/v1"},
+            {"r4-auth-esc-inner-basic", "curl -H \"Authorization: \\\"Basic myval99887766\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Basic [KEY]\\\"\" https://api.example.com/v1"},
+            {"r4-auth-esc-inner-dpop", "curl -H \"Authorization: \\\"DPoP myval99887766\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"DPoP [KEY]\\\"\" https://api.example.com/v1"},
+            {"r4-auth-esc-inner-digest", "curl -H \"Authorization: \\\"Digest username=alice, response=deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: \\\"Digest [KEY]\\\"\" https://api.example.com/v1"},
+            {"r4-json-auth-esc-inner-bearer", "{\"header\": \"Authorization: \\\"Bearer myval99887766\\\"\", \"ok\": true}", "{\"header\": \"Authorization: \\\"Bearer [KEY]\\\"\", \"ok\": true}"},
+            // Preemptive sibling: unclosed outer quote with escaped inner quote in X-API-Key
+            {"r4-unclosed-xapikey-esc-inner", "curl -H \"X-API-Key: \\\"myval99887766\\\" extra", "curl -H \"X-API-Key: \\\"[KEY]\\\" extra"},
+            // R4 P2-1: mismatched inner quote inside outer-quoted Cookie / Set-Cookie
+            {"r4-cookie-squote-inner-dquote", "curl -H 'Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Cookie: [KEY]' https://api.example.com/v1"},
+            {"r4-cookie-dquote-inner-squote", "curl -H \"Cookie: 'sid=abc12345'; auth=xyz999888\" https://api.example.com/v1", "curl -H \"Cookie: [KEY]\" https://api.example.com/v1"},
+            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [KEY]' https://api.example.com/v1"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
