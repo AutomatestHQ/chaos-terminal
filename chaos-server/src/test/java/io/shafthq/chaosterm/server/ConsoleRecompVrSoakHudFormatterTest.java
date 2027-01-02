@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.shafthq.chaosterm.server.ConsoleRecompVrSoakHudFormatter.HudSnapshot;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.testng.annotations.Test;
 
 public final class ConsoleRecompVrSoakHudFormatterTest {
@@ -66,7 +67,7 @@ public final class ConsoleRecompVrSoakHudFormatterTest {
 
     @Test
     public void rejectsLegacyColorNullAndOutOfRangeValues() {
-        String forbidden = String.format("#%06X", (0x005 << 12) | 0x596);
+        String forbidden = String.format(Locale.ROOT, "#%06X", (0x005 << 12) | 0x596);
         assertThat(ConsoleRecompVrSoakHudFormatter.isForbiddenLegacyColor(forbidden)).isTrue();
         assertThat(ConsoleRecompVrSoakHudFormatter.isForbiddenLegacyColor(null)).isFalse();
         assertThatThrownBy(() -> ConsoleRecompVrSoakHudFormatter.formatHud(new HudSnapshot(

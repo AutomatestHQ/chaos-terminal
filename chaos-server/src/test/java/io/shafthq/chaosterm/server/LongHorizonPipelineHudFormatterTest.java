@@ -60,6 +60,19 @@ public final class LongHorizonPipelineHudFormatterTest {
         assertThat(bounded.endsWith("\u200D")).isFalse();
         assertThat(bounded).doesNotContain("\uFFFD");
 
+        String base = LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(10.0, 10.0, "X", "s", 1000, 4740, 60.0, 90.0, true, true));
+        int prefixBytes = base.substring(0, base.indexOf("sink=") + "sink=".length())
+                .getBytes(StandardCharsets.UTF_8).length;
+        int cjkCount = (LongHorizonPipelineHudFormatter.MAX_HUD_BYTES - prefixBytes - 3) / 3;
+        String exactBoundary = "\u4E2D".repeat(cjkCount) + "\u200D" + "\u4E2D";
+        String exactBounded = LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(10.0, 10.0, exactBoundary, "s", 1000, 4740, 60.0, 90.0, true, true));
+        assertThat(exactBounded.getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(LongHorizonPipelineHudFormatter.MAX_HUD_BYTES);
+        assertThat(exactBounded.endsWith("\u200D")).isFalse();
+        assertThat(exactBounded.endsWith("\u4E2D")).isTrue();
+
         assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(null))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
