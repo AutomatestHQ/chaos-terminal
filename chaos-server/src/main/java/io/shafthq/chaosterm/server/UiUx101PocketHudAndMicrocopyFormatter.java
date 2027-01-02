@@ -116,7 +116,10 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
                     || ch == '\u2728'
                     || ch == '\u2726'
                     || ch == '\u2727'
-                    || ch == '\u2B50') {
+                    || ch == '\u2B50'
+                    || ch == '\u2705'
+                    || ch == '\u274C'
+                    || ch == '\u26A0') {
                 continue;
             }
             sb.append(ch);
@@ -126,7 +129,7 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
 
     private static String clampWithEllipsis(String text, int maxChars) {
         if (text.length() <= maxChars) {
-            return trimTrailingZwj(text);
+            return trimTrailingZwjOrHighSurrogate(text);
         }
         if (maxChars <= 3) {
             return clampPlain(text, maxChars);
@@ -135,10 +138,7 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
         while (cut > 0 && Character.isWhitespace(text.charAt(cut - 1))) {
             cut--;
         }
-        if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1))) {
-            cut--;
-        }
-        while (cut > 0 && text.charAt(cut - 1) == '\u200D') {
+        while (cut > 0 && (Character.isHighSurrogate(text.charAt(cut - 1)) || text.charAt(cut - 1) == '\u200D')) {
             cut--;
         }
         return text.substring(0, cut) + "...";
@@ -149,13 +149,10 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
             return "";
         }
         if (text.length() <= maxChars) {
-            return trimTrailingZwj(text);
+            return trimTrailingZwjOrHighSurrogate(text);
         }
         int cut = maxChars;
-        if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1))) {
-            cut--;
-        }
-        while (cut > 0 && text.charAt(cut - 1) == '\u200D') {
+        while (cut > 0 && (Character.isHighSurrogate(text.charAt(cut - 1)) || text.charAt(cut - 1) == '\u200D')) {
             cut--;
         }
         return text.substring(0, cut);
@@ -163,7 +160,7 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
 
     private static String clampUtf8Bytes(String text, int maxBytes) {
         if (text.getBytes(StandardCharsets.UTF_8).length <= maxBytes) {
-            return trimTrailingZwj(text);
+            return trimTrailingZwjOrHighSurrogate(text);
         }
         int used = 0;
         int endIdx = 0;
@@ -177,12 +174,12 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
             used += cpBytes;
             endIdx += charCount;
         }
-        return trimTrailingZwj(text.substring(0, endIdx));
+        return trimTrailingZwjOrHighSurrogate(text.substring(0, endIdx));
     }
 
-    private static String trimTrailingZwj(String text) {
+    private static String trimTrailingZwjOrHighSurrogate(String text) {
         int end = text.length();
-        while (end > 0 && text.charAt(end - 1) == '\u200D') {
+        while (end > 0 && (text.charAt(end - 1) == '\u200D' || Character.isHighSurrogate(text.charAt(end - 1)))) {
             end--;
         }
         return end == text.length() ? text : text.substring(0, end);
@@ -194,6 +191,9 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
                 || (c >= 0x80 && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\uFEFF'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u061C';

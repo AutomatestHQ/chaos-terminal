@@ -31,26 +31,29 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
     private TerminalTelemetrySparklineAndApprovalHud() {
     }
 
-    /** Strips C0, C1, DEL, CSI, OSC, DCS, APC, PM, SOS, BiDi, and sparkles in linear time. */
+    /** Strips C0, C1, DEL, CSI, OSC, DCS, APC, PM, SOS, 2-char ESC, BiDi, tag-block, and sparkles in linear time. */
     public static String sanitizeUntrusted(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
         int n = raw.length();
         StringBuilder out = new StringBuilder(n);
-        for (int i = 0; i < n; i++) {
+        int i = 0;
+        while (i < n) {
             char c = raw.charAt(i);
             if (c == '\u001B') {
-                if (i + 1 < n) {
-                    char next = raw.charAt(i + 1);
-                    if (next == '[') {
-                        i = skipCsi(raw, i + 2);
-                        continue;
-                    }
-                    if (next == ']' || next == 'P' || next == '_' || next == '^' || next == 'X') {
-                        i = skipStringSequence(raw, i + 2);
-                        continue;
-                    }
+                if (i + 1 >= n) {
+                    break;
+                }
+                char next = raw.charAt(i + 1);
+                if (next == '[') {
+                    i = skipCsi(raw, i + 2);
+                } else if (next == ']') {
+                    i = skipStringSequence(raw, i + 2, true);
+                } else if (next == 'P' || next == '_' || next == '^' || next == 'X') {
+                    i = skipStringSequence(raw, i + 2, false);
+                } else {
+                    i = skipEscFinal(raw, i + 1);
                 }
                 continue;
             }
@@ -58,14 +61,36 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
                 i = skipCsi(raw, i + 1);
                 continue;
             }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(raw, i + 1);
+            if (c == '\u009D') {
+                i = skipStringSequence(raw, i + 1, true);
+                continue;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i = skipStringSequence(raw, i + 1, false);
+                continue;
+            }
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < n && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
+                    if (cp < 0xE0000 || cp > 0xE007F) {
+                        out.append(c).append(raw.charAt(i + 1));
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
                 continue;
             }
             if (isForbiddenChar(c)) {
+                i++;
                 continue;
             }
             out.append(c);
+            i++;
         }
         return out.toString();
     }
@@ -90,14 +115,16 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         if (!Double.isFinite(min) || !Double.isFinite(max)) {
             return SPARK_BLOCKS.substring(0, 1).repeat(values.length);
         }
-        double halfMin = min / 2.0;
-        double halfSpan = (max / 2.0) - halfMin;
+        double span = max - min;
+        boolean scaleHalf = !Double.isFinite(span);
+        double halfMin = scaleHalf ? (min / 2.0) : min;
+        double denom = scaleHalf ? ((max / 2.0) - halfMin) : span;
         StringBuilder sb = new StringBuilder(values.length);
         for (double v : values) {
-            if (!Double.isFinite(v) || halfSpan == 0.0) {
+            if (!Double.isFinite(v) || denom == 0.0) {
                 sb.append(SPARK_BLOCKS.charAt(0));
             } else {
-                double norm = ((v / 2.0) - halfMin) / halfSpan;
+                double norm = scaleHalf ? ((v / 2.0) - halfMin) / denom : (v - min) / denom;
                 int idx = (int) Math.round(norm * (SPARK_BLOCKS.length() - 1));
                 idx = Math.max(0, Math.min(SPARK_BLOCKS.length() - 1, idx));
                 sb.append(SPARK_BLOCKS.charAt(idx));
@@ -162,13 +189,21 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
                 || (c >= 0x7F && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\u200E'
+                || c == '\u200F'
+                || c == '\uFEFF'
                 || c == '\u061C'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u2728'
                 || c == '\u2726'
                 || c == '\u2727'
-                || c == '\u2B50';
+                || c == '\u2B50'
+                || c == '\u2705'
+                || c == '\u274C'
+                || c == '\u26A0';
     }
 
     private static int skipCsi(String s, int start) {
@@ -176,24 +211,44 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         for (int i = start; i < n; i++) {
             char cc = s.charAt(i);
             if (cc >= 0x40 && cc <= 0x7E) {
+                return i + 1;
+            }
+            if (cc < 0x20 || cc > 0x3F) {
                 return i;
             }
         }
-        return n - 1;
+        return n;
     }
 
-    private static int skipStringSequence(String s, int start) {
+    private static int skipStringSequence(String s, int start, boolean allowBel) {
         int n = s.length();
         for (int i = start; i < n; i++) {
             char sc = s.charAt(i);
-            if (sc == '\u0007' || sc == '\u009C') {
-                return i;
-            }
-            if (sc == '\u001B' && i + 1 < n && s.charAt(i + 1) == '\\') {
+            if ((allowBel && sc == '\u0007') || sc == '\u009C') {
                 return i + 1;
             }
+            if (sc == '\u001B' && i + 1 < n && s.charAt(i + 1) == '\\') {
+                return i + 2;
+            }
         }
-        return n - 1;
+        return n;
+    }
+
+    private static int skipEscFinal(String s, int start) {
+        int n = s.length();
+        int i = start;
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c <= 0x2F) {
+                i++;
+                continue;
+            }
+            if (c >= 0x30 && c <= 0x7E) {
+                return i + 1;
+            }
+            return i;
+        }
+        return n;
     }
 
     private static String safePrefix(String s, int maxChars) {

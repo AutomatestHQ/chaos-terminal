@@ -104,6 +104,13 @@ public final class TerminalCommandComboboxAndSafeAreaGovernorTest {
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?1047l")).isFalse();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?47h")).isFalse();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?47l")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?1;1049h")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?01049h")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?1;0047;2l")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?1049;1l")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?1;47;2h")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?10490h")).isTrue();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?" + ";".repeat(4000) + "x")).isTrue();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("x".repeat(16_384))).isTrue();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("x".repeat(16_385))).isFalse();
     }

@@ -64,6 +64,9 @@ public final class UnslopPassDagPocketHudFormatterTest {
                 0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US06", "bad", "10b981")))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
+                0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US03", "\u2705 check badge", "#10b981")))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
                 0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US03", "\u2728 shiny badge", "#10b981")))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
