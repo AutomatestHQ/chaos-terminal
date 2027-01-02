@@ -6,9 +6,17 @@ import SwiftUI
 @available(iOS 15, macOS 12, *)
 @MainActor
 final class ChaosTerminalAppModel: ObservableObject {
+    static let pairingPlaceholderUri = CaliberPairingUriParser.defaultPlaceholderUri
+    static let pairingUriFormatError =
+        "Invalid Single-QR pairing URI. Expected chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."
+
     @Published var profiles: [CaliberPersistedHostProfile] = []
     @Published var activeHostId: String?
     @Published var reconnectMachine = CaliberReconnectStateMachine(preference: .auto)
+    @Published var transportSnapshot = CaliberReconnectStateMachine(preference: .auto).snapshot
+    @Published var sessions: [CaliberWsSessionSummary] = []
+    @Published var activeSessionId: String = "main"
+    @Published var renameSessionInput: String = ""
     @Published var viewport = CaliberTerminalViewportBuffer()
     @Published var commandInput: String = ""
     @Published var pairingUriInput: String = ""
@@ -24,6 +32,7 @@ final class ChaosTerminalAppModel: ObservableObject {
     @Published var terminateArmed: Bool = false
     let fleetSyncAction = CaliberAsyncActionController()
     let reconnectAction = CaliberAsyncActionController()
+    let pairAction = CaliberAsyncActionController()
     @Published var sessionActionsModel = CaliberSessionActionsSheetModel(
         sessionId: "main",
         title: "Workstation Shell",
@@ -34,6 +43,7 @@ final class ChaosTerminalAppModel: ObservableObject {
 
     let bundleVersion = CaliberAppBundleVersion.current()
     private let vault: CaliberKeychainVault
+    private var transportClient: CaliberLiveTransportClient?
     #if canImport(Network)
     private let networkObserver = CaliberNetworkPathObserver()
     #endif
@@ -43,13 +53,30 @@ final class ChaosTerminalAppModel: ObservableObject {
             onForegroundActive: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    _ = self.reconnectMachine.handleScenePhaseChange(.active)
+                    let snap = self.reconnectMachine.handleScenePhaseChange(.active)
+                    self.transportSnapshot = snap
+                    if let client = self.transportClient {
+                        let updated = await client.handleScenePhaseChange(.active)
+                        self.transportSnapshot = updated
+                        if let active = self.activeProfile, !updated.state.isConnected {
+                            try? await client.connect(
+                                profile: active,
+                                preference: active.endpointPreference
+                            )
+                        }
+                    }
                 }
             },
             onBackgroundPause: { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    _ = self.reconnectMachine.handleScenePhaseChange(.background)
+                    let snap = self.reconnectMachine.handleScenePhaseChange(.background)
+                    self.transportSnapshot = snap
+                    if let client = self.transportClient {
+                        let updated = await client.handleScenePhaseChange(.background)
+                        self.transportSnapshot = updated
+                        await client.disconnect()
+                    }
                 }
             }
         )
@@ -62,6 +89,7 @@ final class ChaosTerminalAppModel: ObservableObject {
         self.vault = CaliberKeychainVault(backend: CaliberInMemoryKeychainBackend())
         #endif
 
+        configureTransportClient()
         loadPersistedProfiles()
         bootstrapViewport()
         startNetworkObserver()
@@ -71,6 +99,11 @@ final class ChaosTerminalAppModel: ObservableObject {
         #if canImport(Network)
         networkObserver.stop()
         #endif
+        if let client = transportClient {
+            Task {
+                await client.disconnect()
+            }
+        }
     }
 
     var activeProfile: CaliberPersistedHostProfile? {
@@ -88,23 +121,110 @@ final class ChaosTerminalAppModel: ObservableObject {
     }
 
     var statusLabel: String {
-        reconnectMachine.statusChip()
+        transportSnapshot.statusChipText
+    }
+
+    var isTransportConnected: Bool {
+        transportSnapshot.state.isConnected
+    }
+
+    private func configureTransportClient() {
+        #if canImport(Network) && canImport(Security)
+        self.transportClient = CaliberLiveTransportClient { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleTransportEvent(event)
+            }
+        }
+        #endif
+    }
+
+    private func handleTransportEvent(_ event: CaliberTransportEvent) {
+        switch event {
+        case .stateChanged(let snap):
+            transportSnapshot = snap
+            switch snap.state {
+            case .connected(let path):
+                _ = reconnectMachine.markConnected(path: path)
+            case .offline(let code):
+                _ = reconnectMachine.markOffline(errorCode: code)
+            case .pausedBackground:
+                _ = reconnectMachine.handleScenePhaseChange(.background)
+            case .reconnecting:
+                break
+            }
+        case .sessionsUpdated(let updatedSessions, _, let allowSudo, let hostOsFamily):
+            sessions = updatedSessions
+            if let osRaw = hostOsFamily?.lowercased(),
+               let parsedOs = CaliberSudoGuardPolicy.HostOsKind(rawValue: osRaw) {
+                sudoPolicy = CaliberSudoGuardPolicy(
+                    hostOs: parsedOs,
+                    allowSudo: allowSudo ?? sudoPolicy.allowSudo
+                )
+            } else if let allowSudo {
+                sudoPolicy.setAllowSudo(allowSudo)
+            }
+            if let current = updatedSessions.first(where: { $0.sessionId == activeSessionId })
+                ?? updatedSessions.first {
+                selectSession(current)
+            }
+        case .outputReceived(_, let text, _):
+            let clean = text.replacingOccurrences(of: "\r\n", with: "\n")
+            for rawLine in clean.split(separator: "\n", omittingEmptySubsequences: true) {
+                viewport.append(String(rawLine))
+            }
+        case .sessionExited(let sid, let exitCode):
+            viewport.append("[session \(sid)] exited (code \(exitCode))")
+            if sid == sessionActionsModel.sessionId {
+                let existing = sessions.first(where: { $0.sessionId == sid })
+                sessionActionsModel = CaliberSessionActionsSheetModel(
+                    sessionId: sid,
+                    title: existing?.title ?? sessionActionsModel.headerTitle,
+                    backend: existing?.backend ?? "tmux",
+                    cwd: existing?.cwd ?? "~",
+                    isRunning: false
+                )
+            }
+        case .serverError(let code, let message):
+            let safe = CaliberAsyncActionStateMachine.redactErrorMessage(
+                message.isEmpty ? code : "\(code): \(message)"
+            )
+            statusToastMessage = safe
+        }
+    }
+
+    func selectSession(_ summary: CaliberWsSessionSummary) {
+        activeSessionId = summary.sessionId
+        renameSessionInput = summary.title
+        sessionActionsModel = CaliberSessionActionsSheetModel(
+            sessionId: summary.sessionId,
+            title: summary.title,
+            backend: summary.backend,
+            cwd: summary.cwd,
+            isRunning: summary.alive
+        )
     }
 
     func refreshFleetAndSessions() async throws {
         loadPersistedProfiles()
-        if activeProfile == nil {
+        guard let active = activeProfile else {
             throw NSError(
                 domain: "CaliberFleetSync",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "No paired workstation yet. Tap Pair or Retry."]
             )
         }
-        _ = reconnectMachine.handleScenePhaseChange(.active)
+        guard let client = transportClient else {
+            throw CaliberTransportError.invalidEndpoint
+        }
+        if isTransportConnected {
+            try await client.requestSessionList()
+        } else {
+            try await client.connect(profile: active, preference: active.endpointPreference)
+        }
     }
 
     func formattedHostStaleness(_ profile: CaliberPersistedHostProfile) -> String {
-        if case .connected = reconnectMachine.snapshot.state, profile.hostId == activeProfile?.hostId {
+        if isTransportConnected, profile.hostId == activeProfile?.hostId {
             return "Online"
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
@@ -121,55 +241,117 @@ final class ChaosTerminalAppModel: ObservableObject {
         endpointPreferenceIndex = clamped
         let pref = all[clamped]
         reconnectMachine = CaliberReconnectStateMachine(preference: pref)
+        transportSnapshot = reconnectMachine.snapshot
         if let hostId = activeProfile?.hostId {
             _ = vault.setEndpointPreference(hostId: hostId, preference: pref)
+            loadPersistedProfiles()
         }
         statusToastMessage = "Transport route set to \(pref.rawValue)"
+        if let active = activeProfile, let client = transportClient {
+            Task { @MainActor in
+                try? await client.connect(profile: active, preference: pref)
+            }
+        }
     }
 
     func toggleAllowSudo(_ enabled: Bool) {
         sudoPolicy.setAllowSudo(enabled)
         statusToastMessage = sudoPolicy.statusDescription
+        if isTransportConnected, let client = transportClient {
+            Task { @MainActor in
+                do {
+                    try await client.sendSudoPolicy(allowSudo: sudoPolicy.allowSudo)
+                } catch {
+                    statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                        error.localizedDescription
+                    )
+                }
+            }
+        }
+    }
+
+    func persistAndConnect(parsed: CaliberPairingUri) async throws {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let existingCustomNames = profiles
+            .first(where: { $0.hostId == parsed.hostId })?
+            .customSessionNames ?? [:]
+        let profile = parsed.toHostProfile(
+            customSessionNames: existingCustomNames,
+            updatedAtEpochMs: nowMs
+        )
+        switch vault.upsertProfile(profile) {
+        case .saved:
+            if case .found(var persisted) = vault.loadVault() {
+                persisted.activeHostId = profile.hostId
+                guard vault.saveVault(persisted) == .saved else {
+                    let msg = "Unable to persist active host selection to Keychain."
+                    pairingErrorMessage = msg
+                    throw NSError(
+                        domain: "CaliberPairing",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: msg]
+                    )
+                }
+            }
+            loadPersistedProfiles()
+            activeHostId = profile.hostId
+            reconnectMachine = CaliberReconnectStateMachine(preference: profile.endpointPreference)
+            transportSnapshot = reconnectMachine.snapshot
+            let endpointLabel = profile.lanHost.isEmpty
+                ? (profile.internetEndpoint ?? profile.hostId)
+                : "\(profile.lanHost):\(profile.lanPort)"
+            viewport.append(
+                "[paired] \(profile.displayName) (\(endpointLabel)) saved to Keychain; initiating TLS 1.3 SPKI link"
+            )
+            pairingUriInput = ""
+            statusToastMessage = "Paired \(profile.displayName)"
+            if let client = transportClient {
+                Task { @MainActor in
+                    do {
+                        try await client.connect(
+                            profile: profile,
+                            preference: profile.endpointPreference
+                        )
+                    } catch {
+                        self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                            error.localizedDescription
+                        )
+                    }
+                }
+            }
+        case .temporarilyLocked:
+            let msg = "Keychain temporarily locked. Unlock device and retry."
+            pairingErrorMessage = msg
+            throw NSError(
+                domain: "CaliberPairing",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: msg]
+            )
+        case .corrupted, .failure:
+            let msg = "Unable to persist host profile to Keychain."
+            pairingErrorMessage = msg
+            throw NSError(
+                domain: "CaliberPairing",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: msg]
+            )
+        }
     }
 
     func savePairingUri() {
         pairingErrorMessage = nil
         do {
             let parsed = try CaliberPairingUriParser.parse(pairingUriInput)
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
-            let existingCustomNames = profiles
-                .first(where: { $0.hostId == parsed.hostId })?
-                .customSessionNames ?? [:]
-            let profile = parsed.toHostProfile(
-                customSessionNames: existingCustomNames,
-                updatedAtEpochMs: nowMs
-            )
-            switch vault.upsertProfile(profile) {
-            case .saved:
-                if case .found(var persisted) = vault.loadVault() {
-                    persisted.activeHostId = profile.hostId
-                    _ = vault.saveVault(persisted)
+            Task { @MainActor in
+                do {
+                    try await persistAndConnect(parsed: parsed)
+                    showPairingSheet = false
+                } catch {
+                    pairingErrorMessage = error.localizedDescription
                 }
-                loadPersistedProfiles()
-                activeHostId = profile.hostId
-                // Stay in reconnecting state until an actual TLS 1.3 leaf-SPKI handshake succeeds.
-                reconnectMachine = CaliberReconnectStateMachine(preference: profile.endpointPreference)
-                let endpointLabel = profile.lanHost.isEmpty
-                    ? (profile.internetEndpoint ?? profile.hostId)
-                    : "\(profile.lanHost):\(profile.lanPort)"
-                viewport.append(
-                    "[paired] \(profile.displayName) (\(endpointLabel)) saved to Keychain (pending TLS 1.3 SPKI handshake)"
-                )
-                pairingUriInput = ""
-                showPairingSheet = false
-                statusToastMessage = "Paired \(profile.displayName) (awaiting TLS 1.3 SPKI handshake)"
-            case .temporarilyLocked:
-                pairingErrorMessage = "Keychain temporarily locked. Unlock device and retry."
-            case .corrupted, .failure:
-                pairingErrorMessage = "Unable to persist host profile to Keychain."
             }
         } catch {
-            pairingErrorMessage = "Invalid Single-QR pairing URI. Expected chaosterm://pair/v1?tls=TLSv1.3&serverSpki=<64-hex>&..."
+            pairingErrorMessage = Self.pairingUriFormatError
         }
     }
 
@@ -177,45 +359,130 @@ final class ChaosTerminalAppModel: ObservableObject {
         let trimmed = commandInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         viewport.append("$ \(trimmed)", isCommandEcho: true)
-        if activeProfile == nil {
-            viewport.append("[local] No workstation paired yet. Open Pair to scan Single-QR SPKI code.")
-        } else {
-            viewport.append("[queued] \(reconnectMachine.activePath.chipLabel) (pending handshake): \(trimmed)")
-        }
         commandInput = ""
+        guard let active = activeProfile else {
+            viewport.append("[local] No workstation paired yet. Open Pair to scan Single-QR SPKI code.")
+            return
+        }
+        guard let client = transportClient else {
+            statusToastMessage = "Live TLS 1.3 transport unavailable on this platform"
+            return
+        }
+        Task { @MainActor in
+            do {
+                if !self.isTransportConnected {
+                    try await client.connect(profile: active, preference: active.endpointPreference)
+                }
+                let liveSessionId = self.activeSessionId
+                try await client.sendCommandLine(trimmed, sessionId: liveSessionId)
+            } catch {
+                let redacted = CaliberAsyncActionStateMachine.redactErrorMessage(error.localizedDescription)
+                self.viewport.append("[error] Send failed: \(redacted)")
+                self.statusToastMessage = redacted
+            }
+        }
     }
 
     func sendControlKey(_ label: String) {
         viewport.append("[key] \(label)")
+        guard isTransportConnected, let client = transportClient else {
+            return
+        }
+        let targetSessionId = activeSessionId
+        Task { @MainActor in
+            do {
+                try await client.sendControlKey(label, sessionId: targetSessionId)
+            } catch {
+                self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                    error.localizedDescription
+                )
+            }
+        }
     }
 
     func handleSessionAction(_ kind: CaliberSessionActionKind) {
         let now = Date().timeIntervalSince1970
+        let targetSessionId = sessionActionsModel.sessionId
+        let targetSessionTitle = sessionActionsModel.headerTitle
+        let existingSession = sessions.first(where: { $0.sessionId == targetSessionId })
         switch kind {
         case .rename:
             sessionActionsModel.resetArm()
             terminateArmed = false
-            statusToastMessage = "Queued session rename (pending live daemon link)"
+            let candidate = renameSessionInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextTitle = candidate.isEmpty ? targetSessionTitle : candidate
+            let saveRes = vault.setCustomSessionName(sessionId: targetSessionId, customName: nextTitle)
+            if saveRes != .saved {
+                statusToastMessage = "Keychain busy; retrying live rename"
+            }
+            sessionActionsModel = CaliberSessionActionsSheetModel(
+                sessionId: targetSessionId,
+                title: nextTitle,
+                backend: existingSession?.backend ?? "tmux",
+                cwd: existingSession?.cwd ?? "~",
+                isRunning: sessionActionsModel.isRunning
+            )
             showSessionActionsSheet = false
+            guard let client = transportClient else {
+                statusToastMessage = "Saved local session title"
+                return
+            }
+            Task { @MainActor in
+                do {
+                    try await client.renameSession(sessionId: targetSessionId, title: nextTitle)
+                    self.statusToastMessage = "Renamed session to \(nextTitle)"
+                } catch {
+                    self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                        error.localizedDescription
+                    )
+                }
+            }
         case .detach:
             sessionActionsModel.resetArm()
             terminateArmed = false
-            statusToastMessage = "Queued detach request (pending live daemon link)"
             showSessionActionsSheet = false
+            guard let client = transportClient else {
+                statusToastMessage = "Offline [PathUnavailable]"
+                return
+            }
+            Task { @MainActor in
+                do {
+                    try await client.detachSession(sessionId: targetSessionId)
+                    self.statusToastMessage = "Detached from \(targetSessionTitle)"
+                } catch {
+                    self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                        error.localizedDescription
+                    )
+                }
+            }
         case .terminate:
             let outcome = sessionActionsModel.handleTerminateTap(at: now)
             if outcome == .confirmed {
                 terminateArmed = false
-                viewport.append("[queued] Terminate requested for \(sessionActionsModel.headerTitle) (pending live daemon link)")
-                statusToastMessage = "Queued terminate request (pending live daemon link)"
                 showSessionActionsSheet = false
+                guard let client = transportClient else {
+                    statusToastMessage = "Offline [PathUnavailable]"
+                    return
+                }
+                Task { @MainActor in
+                    do {
+                        try await client.terminateSession(sessionId: targetSessionId, force: false)
+                        self.viewport.append("[session \(targetSessionId)] Terminate requested")
+                        self.statusToastMessage = "Terminate requested for \(targetSessionTitle)"
+                    } catch {
+                        self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                            error.localizedDescription
+                        )
+                    }
+                }
             } else if outcome == .armed {
                 terminateArmed = true
             }
         case .removeExited:
             sessionActionsModel.resetArm()
             terminateArmed = false
-            statusToastMessage = "Cleared local preview session"
+            sessions.removeAll(where: { $0.sessionId == targetSessionId })
+            statusToastMessage = "Removed exited session"
             showSessionActionsSheet = false
         case .cancel:
             sessionActionsModel.resetArm()
@@ -231,6 +498,9 @@ final class ChaosTerminalAppModel: ObservableObject {
             activeHostId = payload.activeHostId ?? payload.profiles.first?.hostId
             if let active = activeProfile {
                 reconnectMachine = CaliberReconnectStateMachine(preference: active.endpointPreference)
+                if !transportSnapshot.state.isConnected {
+                    transportSnapshot = reconnectMachine.snapshot
+                }
                 switch active.endpointPreference {
                 case .auto: endpointPreferenceIndex = 0
                 case .lanOnly: endpointPreferenceIndex = 1
@@ -262,7 +532,12 @@ final class ChaosTerminalAppModel: ObservableObject {
         networkObserver.start { [weak self] pathSnapshot in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                _ = self.reconnectMachine.handleNetworkPathChange(pathSnapshot)
+                let snap = self.reconnectMachine.handleNetworkPathChange(pathSnapshot)
+                self.transportSnapshot = snap
+                if let client = self.transportClient {
+                    let updated = await client.handleNetworkPathChange(pathSnapshot)
+                    self.transportSnapshot = updated
+                }
             }
         }
         #endif
@@ -310,11 +585,12 @@ struct ChaosTerminalRootView: View {
         .onDisappear {
             model.fleetSyncAction.cancelAndReset()
             model.reconnectAction.cancelAndReset()
+            model.pairAction.cancelAndReset()
         }
     }
 
     private func statusDotColor(pal: CaliberPalette) -> Color {
-        switch model.reconnectMachine.snapshot.state {
+        switch model.transportSnapshot.state {
         case .connected:
             return pal.statusConnected
         case .reconnecting:
@@ -468,67 +744,20 @@ struct ChaosTerminalRootView: View {
         #endif
     }
 
-    @ViewBuilder
-    private func pairingUriField(pal: CaliberPalette) -> some View {
-        let base = TextField(
-            CaliberPairingUriParser.defaultPlaceholderUri,
-            text: $model.pairingUriInput
-        )
-        .font(.system(size: 13, design: .monospaced))
-        .foregroundStyle(pal.ink)
-        .disableAutocorrection(true)
-        .padding(.horizontal, 12)
-        .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
-        .background(pal.l2Elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(pal.border, lineWidth: 1)
-        )
-        #if os(iOS)
-        base.textInputAutocapitalization(.never)
-        #else
-        base
-        #endif
-    }
-
     private func pairingSheetView(pal: CaliberPalette) -> some View {
-        ZStack {
-            pal.l0Canvas.ignoresSafeArea()
-            VStack(spacing: 12) {
-                CaliberSharedModalSheet(
-                    title: "Single-QR SPKI Pairing",
-                    containerPrimaryCtaCount: 1,
-                    state: model.pairingErrorMessage == nil ? .default : .error,
-                    onDismiss: {
-                        model.pairingErrorMessage = nil
-                        model.showPairingSheet = false
-                    }
-                ) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Paste a chaosterm://pair/v1 URI from your workstation daemon.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(pal.muted)
-                        pairingUriField(pal: pal)
-                        if let err = model.pairingErrorMessage {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundStyle(pal.errorText)
-                        }
-                        CaliberActionButton(
-                            title: "Save & Pair Host",
-                            isPrimary: true,
-                            containerPrimaryCtaCount: 1,
-                            state: .default
-                        ) {
-                            model.savePairingUri()
-                        }
-                    }
-                }
-                Spacer()
+        CaliberQrPairingSheetView(
+            pairingUriInput: $model.pairingUriInput,
+            pairingErrorMessage: $model.pairingErrorMessage,
+            preferDarkMode: model.preferDarkMode,
+            pairAction: model.pairAction,
+            onPaired: { parsed in
+                try await model.persistAndConnect(parsed: parsed)
+            },
+            onDismiss: {
+                model.pairingErrorMessage = nil
+                model.showPairingSheet = false
             }
-            .padding(16)
-        }
-        .preferredColorScheme(model.preferDarkMode ? .dark : .light)
+        )
     }
 
     private func settingsSheetView(pal: CaliberPalette) -> some View {
@@ -608,6 +837,17 @@ struct ChaosTerminalRootView: View {
                         Text(model.sessionActionsModel.metadataLine)
                             .font(.system(size: 12))
                             .foregroundStyle(pal.muted)
+                        TextField("Session title", text: $model.renameSessionInput)
+                            .font(.system(size: 13))
+                            .foregroundStyle(pal.ink)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt)
+                            .background(pal.l2Elevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(pal.interactiveBorder, lineWidth: 1)
+                            )
+                            .accessibilityLabel("New session title")
                         if model.terminateArmed {
                             CaliberToastBanner(
                                 message: "Terminate armed: tap again within 4s to confirm",
@@ -746,6 +986,25 @@ private struct FleetDrawerSheetContent: View {
                                             .font(.system(size: CaliberTerminalTokens.chromeTextPrimaryPt, weight: .semibold))
                                             .foregroundStyle(pal.ink)
                                         Text(model.formattedHostStaleness(profile))
+                                            .font(.system(size: CaliberTerminalTokens.chromeTextMetaPt, design: .monospaced))
+                                            .monospacedDigit()
+                                            .foregroundStyle(pal.muted)
+                                    }
+                                    .frame(minHeight: CaliberTerminalMotion.FittsHitTargetGuard.iosMinPt, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(model.preferDarkMode ? pal.l1Surface : pal.l0Canvas)
+                            }
+                            ForEach(model.sessions) { session in
+                                Button {
+                                    model.selectSession(session)
+                                    model.showFleetDrawerSheet = false
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(session.title.isEmpty ? session.sessionId : session.title)
+                                            .font(.system(size: CaliberTerminalTokens.chromeTextSecondaryPt, weight: .medium))
+                                            .foregroundStyle(pal.ink)
+                                        Text("\(session.alive ? "Running" : "Exited") \u{00B7} \(session.backend)")
                                             .font(.system(size: CaliberTerminalTokens.chromeTextMetaPt, design: .monospaced))
                                             .monospacedDigit()
                                             .foregroundStyle(pal.muted)

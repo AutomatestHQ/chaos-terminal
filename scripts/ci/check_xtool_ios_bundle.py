@@ -25,7 +25,11 @@ INFO_PLIST = APPLE_ROOT / "Support/Info.xtool.plist"
 APP_ICON = APPLE_ROOT / "Support/AppIcon.png"
 APP_MAIN_SWIFT = APPLE_ROOT / "App/ChaosTerminalApp/ChaosTerminalApp.swift"
 PAIRING_STATE_SWIFT = APPLE_ROOT / "Sources/CaliberAppPairingAndState.swift"
+LIVE_TRANSPORT_SWIFT = APPLE_ROOT / "Sources/CaliberLiveTransport.swift"
+QR_SCANNER_SWIFT = APPLE_ROOT / "Sources/CaliberQrScannerSheet.swift"
 PAIRING_TEST_SWIFT = APPLE_ROOT / "Tests/CaliberTerminalKitTests/CaliberAppPairingAndStateTests.swift"
+LIVE_TRANSPORT_TEST_SWIFT = APPLE_ROOT / "Tests/CaliberTerminalKitTests/CaliberLiveTransportE2ETests.swift"
+QR_SCANNER_TEST_SWIFT = APPLE_ROOT / "Tests/CaliberTerminalKitTests/CaliberQrScannerTests.swift"
 SHARED_PAIRING_VECTORS = pathlib.PurePosixPath("protocol-core/src/test/resources/fixtures/single-qr-pairing-v1-vectors.json")
 
 EXPECTED_BUNDLE_ID = "io.shafthq.chaosterm.ios"
@@ -81,7 +85,11 @@ def validate(repo_root: pathlib.Path) -> list[str]:
         APP_ICON,
         APP_MAIN_SWIFT,
         PAIRING_STATE_SWIFT,
+        LIVE_TRANSPORT_SWIFT,
+        QR_SCANNER_SWIFT,
         PAIRING_TEST_SWIFT,
+        LIVE_TRANSPORT_TEST_SWIFT,
+        QR_SCANNER_TEST_SWIFT,
     )
     for rel in required_files:
         if not (repo_root / rel).is_file():
@@ -227,15 +235,43 @@ def validate(repo_root: pathlib.Path) -> list[str]:
         "CaliberSudoGuardPolicy",
         "CaliberAppBundleVersion",
         "CaliberPairingUriParser",
+        "CaliberLiveTransportClient",
+        "CaliberQrPairingSheetView",
     ):
         if required_marker not in app_code:
             errors.append(f"{APP_MAIN_SWIFT.as_posix()}: missing required symbol/integration {required_marker!r}")
 
-    for checked_rel in (XTOOL_YML, PACKAGE_SWIFT, INFO_PLIST, APP_MAIN_SWIFT, PAIRING_STATE_SWIFT, PAIRING_TEST_SWIFT):
+    for forbidden_stub in (
+        "pending handshake",
+        "pending live daemon link",
+    ):
+        if forbidden_stub in app_code:
+            errors.append(f"{APP_MAIN_SWIFT.as_posix()}: legacy queued stub {forbidden_stub!r} must be replaced by live transport RPCs")
+
+    for checked_rel in (
+        XTOOL_YML,
+        PACKAGE_SWIFT,
+        INFO_PLIST,
+        APP_MAIN_SWIFT,
+        PAIRING_STATE_SWIFT,
+        LIVE_TRANSPORT_SWIFT,
+        QR_SCANNER_SWIFT,
+        PAIRING_TEST_SWIFT,
+        LIVE_TRANSPORT_TEST_SWIFT,
+        QR_SCANNER_TEST_SWIFT,
+    ):
         raw = (repo_root / checked_rel).read_text(encoding="utf-8")
         if "xcode.xip" in raw.lower():
             errors.append(f"{checked_rel.as_posix()}: must not reference proprietary Xcode.xip payload")
-    for swift_rel in (APP_MAIN_SWIFT, PAIRING_STATE_SWIFT, PAIRING_TEST_SWIFT):
+    for swift_rel in (
+        APP_MAIN_SWIFT,
+        PAIRING_STATE_SWIFT,
+        LIVE_TRANSPORT_SWIFT,
+        QR_SCANNER_SWIFT,
+        PAIRING_TEST_SWIFT,
+        LIVE_TRANSPORT_TEST_SWIFT,
+        QR_SCANNER_TEST_SWIFT,
+    ):
         raw = (repo_root / swift_rel).read_text(encoding="utf-8")
         code = caliber_gate.strip_comments(raw)
         caliber_gate._check_banned_tokens(raw, code, swift_rel.as_posix(), errors, check_em_dash=True)

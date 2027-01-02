@@ -45,14 +45,14 @@
         },
         "lockup_light": {
           "path": "lockup-light.svg",
-          "sha256": "6ce738e51fffe2e61645d415f8e4d586cddfa56a55f8ea0655de543aa5ced4a0",
+          "sha256": "5dcea0b36180fdad837a459a24a63697778dd3fcb0f64aa2db18f4cfc093ff4e",
           "viewBox": "0 0 2400 1024",
           "surface_plate": "#FFFFFF",
           "min_clear_space": "0.5h"
         },
         "lockup_dark": {
           "path": "lockup-dark.svg",
-          "sha256": "67af77d945f8384648c2ac0ff47cc0f299c4ee9d1c859a1ba095bff81f6e7080",
+          "sha256": "12980a041553d0aba8863f7312efdd461e8d0ad97d82d760e00806dc88a28629",
           "viewBox": "0 0 2400 1024",
           "surface_plate": "#0F172A",
           "min_clear_space": "0.5h"

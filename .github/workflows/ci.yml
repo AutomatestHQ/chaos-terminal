@@ -266,3 +266,28 @@ jobs:
           path: android-app/build/standalone/chaosterm-android-release-signed.apk
           if-no-files-found: error
           retention-days: 7
+
+  apple-swiftpm-linux-tests:
+    name: Apple CaliberTerminalKit SwiftPM & Loopback TLS 1.3 E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Run CaliberTerminalKit SwiftPM Unit & Loopback TLS 1.3 SPKI E2E Tests
+        run: |
+          export PATH="/usr/share/swift/usr/bin:$PATH"
+          swift --version
+          openssl version
+          stdbuf -oL -eL timeout --signal=TERM --kill-after=10 180 swift test --package-path apple-client/CaliberTerminalKit --verbose

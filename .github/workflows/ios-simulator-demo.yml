@@ -69,7 +69,9 @@ jobs:
             -module-name CaliberTerminalKit \
             -o "$BUILD_DIR/libCaliberTerminalKit.a" \
             apple-client/CaliberTerminalKit/Sources/CaliberAppPairingAndState.swift \
+            apple-client/CaliberTerminalKit/Sources/CaliberLiveTransport.swift \
             apple-client/CaliberTerminalKit/Sources/CaliberPersistenceAndReconnect.swift \
+            apple-client/CaliberTerminalKit/Sources/CaliberQrScannerSheet.swift \
             apple-client/CaliberTerminalKit/Sources/CaliberTerminalMotionAndComponents.swift
 
           python3 - \
@@ -144,6 +146,9 @@ jobs:
             -framework UIKit \
             -framework Security \
             -framework Network \
+            -framework CryptoKit \
+            -framework AVFoundation \
+            -weak_framework VisionKit \
             -framework BackgroundTasks \
             -framework CoreText \
             -framework Foundation \
