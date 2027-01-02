@@ -242,7 +242,8 @@ public final class TerminalSessionHybridRagRecall {
     }
 
     private static boolean isMatchingOuterClosingQuote(String s, int keyStart, int valPos) {
-        if (keyStart <= 0 || valPos >= s.length()) {
+        int len = s.length();
+        if (keyStart <= 0 || valPos >= len) {
             return false;
         }
         char prev = s.charAt(keyStart - 1);
@@ -260,35 +261,54 @@ public final class TerminalSessionHybridRagRecall {
         }
         if (k >= 0) {
             char b = s.charAt(k);
-            if (b == '"' || b == '\'') {
-                return false;
-            }
-            boolean isEscapedWs = false;
-            if (b == 'n' || b == 'r' || b == 't') {
-                int escBs = 0;
-                int j = k - 1;
-                while (j >= 0 && s.charAt(j) == '\\') {
-                    escBs++;
-                    j--;
-                }
-                isEscapedWs = (escBs & 1) == 1;
-            }
-            boolean isAsciiAlnum = (b >= 'A' && b <= 'Z')
-                    || (b >= 'a' && b <= 'z')
-                    || (b >= '0' && b <= '9');
-            if (!isEscapedWs && (isAsciiAlnum || b == '_' || b == ')' || b == ']' || b == '}')) {
+            boolean isWhitelistedDelimiter = b <= ' '
+                    || b == ':' || b == '=' || b == ',' || b == ';'
+                    || b == '(' || b == '[' || b == '{' || b == '<'
+                    || b == '|' || b == '&';
+            boolean isEscapedWs = (b == 'n' || b == 'r' || b == 't') && hasOddPrecedingBackslashes(s, k);
+            if (!isWhitelistedDelimiter && !isEscapedWs) {
                 return false;
             }
         }
         if (bs == 0) {
-            return s.charAt(valPos) == prev;
+            return s.charAt(valPos) == prev && isClosingQuoteRightBoundary(s, valPos + 1, len);
         }
         if ((bs & 3) == 1) {
-            return valPos + 1 < s.length()
+            return valPos + 1 < len
                     && s.charAt(valPos) == '\\'
-                    && s.charAt(valPos + 1) == prev;
+                    && s.charAt(valPos + 1) == prev
+                    && isClosingQuoteRightBoundary(s, valPos + 2, len);
         }
         return false;
+    }
+
+    private static boolean isClosingQuoteRightBoundary(String s, int afterClose, int len) {
+        if (afterClose >= len) {
+            return true;
+        }
+        char c = s.charAt(afterClose);
+        if (c <= ' ' || c == '\u007F') {
+            return true;
+        }
+        if (c == '\\' && afterClose + 1 < len) {
+            char next = s.charAt(afterClose + 1);
+            if ((next == 'n' || next == 'r' || next == 't')
+                    && hasOddPrecedingBackslashes(s, afterClose + 1)) {
+                return true;
+            }
+        }
+        return c == ',' || c == ';' || c == '}' || c == ']'
+                || c == ')' || c == '>' || c == '|' || c == '&';
+    }
+
+    private static boolean hasOddPrecedingBackslashes(String s, int idx) {
+        int bs = 0;
+        int j = idx - 1;
+        while (j >= 0 && s.charAt(j) == '\\') {
+            bs++;
+            j--;
+        }
+        return (bs & 1) == 1;
     }
 
     private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {

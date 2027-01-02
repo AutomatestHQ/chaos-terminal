@@ -254,7 +254,24 @@ public final class TerminalSessionHybridRagRecallTest {
             {"r4-rag-squote-password", "'done'password='myval99887766'", "'done'password=[REDACTED]"},
             {"r4-rag-echo-secret", "echo \"ok\"secret=\"myval99887766\" next", "echo \"ok\"secret=[REDACTED] next"},
             {"r4-rag-esc-quote-token", "\\\"foo\\\"token=\\\"myval99887766\\\"", "\\\"foo\\\"token=[REDACTED]"},
-            {"r4-rag-closing-quote-xapikey", "\"foo\"X-API-Key=\"myval99887766\"", "\"foo\"X-API-Key=[REDACTED]"}
+            {"r4-rag-closing-quote-xapikey", "\"foo\"X-API-Key=\"myval99887766\"", "\"foo\"X-API-Key=[REDACTED]"},
+            // R5 P1-1 & P1-2 regressions
+            {"r5-dbl-esc-auth-bearer", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [REDACTED]\\\"}"} ,
+            {"r5-dbl-esc-squote-auth-bearer", "{\\'h\\': \\'Authorization: \\\\\\'Bearer myval99887766\\\\\\'\\'}", "{\\'h\\': \\'Authorization: \\\\\\'Bearer [REDACTED]\\'}"} ,
+            {"r5-dbl-esc-auth-basic", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic [REDACTED]\\\"}"} ,
+            {"r5-dbl-esc-auth-digest", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED]\\\"}"} ,
+            {"r5-dbl-esc-auth-dpop", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP [REDACTED]\\\"}"} ,
+            {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key=[REDACTED]"},
+            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED]"},
+            {"r5-bash-concat-env-apikey", "env \"api_key=\"myval99887766", "env \"api_key=[REDACTED]"},
+            {"r5-bash-concat-env-token-next", "env \"token=\"myval99887766\"\" next", "env \"token=[REDACTED]\" next"},
+            {"r5-post-bang-apikey", "\"foo!\"api_key=\"myval99887766\"", "\"foo!\"api_key=[REDACTED]"},
+            {"r5-post-slash-apikey", "\"foo/\"api_key=\"myval99887766\"", "\"foo/\"api_key=[REDACTED]"},
+            {"r5-post-space-secret", "\"foo \"secret=\"myval99887766\"", "\"foo \"secret=[REDACTED]"},
+            {"r5-post-nl-token", "\"foo\n\"token=\"myval99887766\"", "\"foo\n\"token=[REDACTED]"},
+            {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key=[REDACTED]"},
+            {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[REDACTED]\""},
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\""}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);

@@ -575,9 +575,14 @@ public final class LinearSecretScrubber {
                 p = skipHorizontalWs(s, p + 1, n);
                 int explicitQuote = detectQuoteMode(s, p, n);
                 int precedingQuote = (afterKey == start + 9) ? detectPrecedingQuoteMode(s, start) : 0;
+                boolean ambiguousExplicit = false;
                 if (precedingQuote != 0 && explicitQuote == precedingQuote) {
-                    out.appendFrom(s, srcMap, start, p);
-                    return p;
+                    if (isClosingQuoteRightBoundary(s, p + quoteAdvance(explicitQuote), n)) {
+                        out.appendFrom(s, srcMap, start, p);
+                        return p;
+                    }
+                    precedingQuote = 0;
+                    ambiguousExplicit = true;
                 }
                 boolean escapedInnerInOuter = (precedingQuote == 1 || precedingQuote == 2)
                         && explicitQuote == precedingQuote + 2;
@@ -590,6 +595,10 @@ public final class LinearSecretScrubber {
                                 s, valStart, valEnd, n, quoteMode, closeCursorLimit, closeFoundPos)) {
                     valStart = p + quoteAdvance(explicitQuote);
                     valEnd = scanAuthValue(s, valStart, n, explicitQuote);
+                } else if (ambiguousExplicit && explicitQuote != 0
+                        && !isValidInferredOuterQuoteEnd(
+                                s, valStart, valEnd, n, explicitQuote, closeCursorLimit, closeFoundPos)) {
+                    valEnd = scanAuthValue(s, valStart, n, 0);
                 }
                 if (valEnd > valStart) {
                     out.appendFrom(s, srcMap, start, valStart);
@@ -616,13 +625,26 @@ public final class LinearSecretScrubber {
                 p = skipHorizontalWs(s, p + 1, n);
                 int explicitQuote = detectQuoteMode(s, p, n);
                 int precedingQuote = (afterKey == start + 13) ? detectPrecedingQuoteMode(s, start) : 0;
+                boolean ambiguousExplicit = false;
                 if (precedingQuote != 0 && explicitQuote == precedingQuote) {
-                    out.appendFrom(s, srcMap, start, p);
-                    return p;
+                    if (isClosingQuoteRightBoundary(s, p + quoteAdvance(explicitQuote), n)) {
+                        out.appendFrom(s, srcMap, start, p);
+                        return p;
+                    }
+                    precedingQuote = 0;
+                    ambiguousExplicit = true;
                 }
                 boolean inferredOuter = (precedingQuote != 0 && explicitQuote == 0);
                 int outerQuote = inferredOuter ? precedingQuote : explicitQuote;
                 int valOrigin = p + quoteAdvance(explicitQuote);
+                if ((precedingQuote == 3 || precedingQuote == 4) && explicitQuote == 0
+                        && p + 3 < n
+                        && s.charAt(p) == '\\'
+                        && s.charAt(p + 1) == '\\'
+                        && s.charAt(p + 2) == '\\'
+                        && s.charAt(p + 3) == (precedingQuote == 3 ? '"' : '\'')) {
+                    valOrigin = p + 4;
+                }
                 if (explicitQuote == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
                     out.appendFrom(s, srcMap, start, valOrigin);
                     return valOrigin;
@@ -649,6 +671,13 @@ public final class LinearSecretScrubber {
                             valStart = afterWs + quoteAdvance(innerQuote);
                             valEnd = scanAuthCredentialValue(
                                     s, valStart, n, innerQuote, isDigest, isMultiParamCapable,
+                                    headerTag, keyTag, jwtTag);
+                        } else if (ambiguousExplicit && explicitQuote != 0
+                                && !isValidInferredOuterQuoteEnd(
+                                        s, valStart, valEnd, n, explicitQuote,
+                                        closeCursorLimit, closeFoundPos)) {
+                            valEnd = scanAuthCredentialValue(
+                                    s, valStart, n, 0, isDigest, isMultiParamCapable,
                                     headerTag, keyTag, jwtTag);
                         }
                         if (valEnd > valStart) {
@@ -686,6 +715,13 @@ public final class LinearSecretScrubber {
                             credEnd = scanAuthCredentialValue(
                                     s, credStart, n, innerCredQuote, false, true,
                                     headerTag, keyTag, jwtTag);
+                        } else if (ambiguousExplicit && explicitQuote != 0
+                                && !isValidInferredOuterQuoteEnd(
+                                        s, credStart, credEnd, n, explicitQuote,
+                                        closeCursorLimit, closeFoundPos)) {
+                            credEnd = scanAuthCredentialValue(
+                                    s, credStart, n, 0, false, true,
+                                    headerTag, keyTag, jwtTag);
                         }
                         if (credEnd > credStart) {
                             out.appendFrom(s, srcMap, start, credStart);
@@ -695,7 +731,7 @@ public final class LinearSecretScrubber {
                         out.appendFrom(s, srcMap, start, credStart);
                         return credStart;
                     }
-                    if (inferredOuter && outerQuote != 0
+                    if ((inferredOuter || ambiguousExplicit) && outerQuote != 0
                             && !isValidInferredOuterQuoteEnd(
                                     s, valOrigin, firstTokEnd, n, outerQuote,
                                     closeCursorLimit, closeFoundPos)) {
@@ -857,15 +893,21 @@ public final class LinearSecretScrubber {
             p = skipHorizontalWs(s, p + 1, n);
             int explicitQuote = detectQuoteMode(s, p, n);
             int precedingQuote = (afterKey == start + nameLen) ? detectPrecedingQuoteMode(s, start) : 0;
+            boolean ambiguousExplicit = false;
             if (precedingQuote != 0 && explicitQuote == precedingQuote) {
-                out.appendFrom(s, srcMap, start, p);
-                return p;
+                if (isClosingQuoteRightBoundary(s, p + quoteAdvance(explicitQuote), n)) {
+                    out.appendFrom(s, srcMap, start, p);
+                    return p;
+                }
+                precedingQuote = 0;
+                ambiguousExplicit = true;
             }
             boolean inferredOuter = (precedingQuote != 0);
             int quoteMode = inferredOuter ? precedingQuote : explicitQuote;
             int valStart = inferredOuter ? p : (p + quoteAdvance(explicitQuote));
             int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, quoteMode, headerTag, keyTag, jwtTag);
-            if (inferredOuter && quoteMode != 0 && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
+            if ((inferredOuter || ambiguousExplicit) && quoteMode != 0
+                    && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
                 valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, 0, headerTag, keyTag, jwtTag);
             }
             if (valEnd > valStart) {
@@ -919,13 +961,12 @@ public final class LinearSecretScrubber {
         }
         if (k >= 0) {
             char b = s.charAt(k);
-            if (b == '"' || b == '\'') {
-                return 0;
-            }
+            boolean isWhitelistedDelimiter = b <= ' '
+                    || b == ':' || b == '=' || b == ',' || b == ';'
+                    || b == '(' || b == '[' || b == '{' || b == '<'
+                    || b == '|' || b == '&';
             boolean isEscapedWs = (b == 'n' || b == 'r' || b == 't') && hasOddPrecedingBackslashes(s, k);
-            if (!isEscapedWs
-                    && (isAsciiAlpha(b) || (b >= '0' && b <= '9')
-                            || b == '_' || b == ')' || b == ']' || b == '}')) {
+            if (!isWhitelistedDelimiter && !isEscapedWs) {
                 return 0;
             }
         }
@@ -936,6 +977,18 @@ public final class LinearSecretScrubber {
             return (prev == '"') ? 3 : 4;
         }
         return 0;
+    }
+
+    private static boolean isClosingQuoteRightBoundary(String s, int afterClose, int n) {
+        if (afterClose >= n) {
+            return true;
+        }
+        char c = s.charAt(afterClose);
+        if (c <= ' ' || c == '\u007F' || isLiteralEscapedWhitespace(s, afterClose, n)) {
+            return true;
+        }
+        return c == ',' || c == ';' || c == '}' || c == ']'
+                || c == ')' || c == '>' || c == '|' || c == '&';
     }
 
     private static boolean hasMatchingClosingQuote(String s, int valEnd, int n, int quoteMode) {

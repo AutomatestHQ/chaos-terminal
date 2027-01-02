@@ -448,7 +448,22 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             // R4 P2-1: mismatched inner quote inside outer-quoted Cookie / Set-Cookie
             {"r4-cookie-squote-inner-dquote", "curl -H 'Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Cookie: [KEY]' https://api.example.com/v1"},
             {"r4-cookie-dquote-inner-squote", "curl -H \"Cookie: 'sid=abc12345'; auth=xyz999888\" https://api.example.com/v1", "curl -H \"Cookie: [KEY]\" https://api.example.com/v1"},
-            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [KEY]' https://api.example.com/v1"}
+            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [KEY]' https://api.example.com/v1"},
+            // R5 P1-1: double-escaped JSON Authorization inner quotes (Bearer/Basic/Digest/DPoP, \" and \')
+            {"r5-dbl-esc-auth-bearer", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [KEY]\\\"}"} ,
+            {"r5-dbl-esc-squote-auth-bearer", "{\\'h\\': \\'Authorization: \\\\\\'Bearer myval99887766\\\\\\'\\'}", "{\\'h\\': \\'Authorization: \\\\\\'Bearer [KEY]\\'}"} ,
+            {"r5-dbl-esc-auth-basic", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic [KEY]\\\"}"} ,
+            {"r5-dbl-esc-auth-digest", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [KEY]\\\"}"} ,
+            {"r5-dbl-esc-auth-dpop", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP [KEY]\\\"}"} ,
+            // R5 P1-2: Bash concatenation & post-punctuation/space prior closing quotes
+            {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key: \"[KEY] https://api.example.com/v1"},
+            {"r5-bash-concat-xapikey-comma", "curl -H \"X-API-Key: \"myval99887766,next", "curl -H \"X-API-Key: \"[KEY],next"},
+            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[KEY]"},
+            {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[KEY]\""},
+            {"r5-post-space-xapikey", "\"foo \"X-API-Key: \"myval99887766\"", "\"foo \"X-API-Key: \"[KEY]\""},
+            {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[KEY]\""},
+            {"r5-post-bang-auth-raw", "\"foo!\"Authorization: \"myval99887766\"", "\"foo!\"Authorization: \"[KEY]\""},
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [KEY]\""}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");

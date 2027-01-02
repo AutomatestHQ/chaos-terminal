@@ -198,7 +198,15 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"r4-unclosed-xapikey-esc-inner", "curl -H \"X-API-Key: \\\"myval99887766\\\" extra", "curl -H \"X-API-Key: \\\"[REDACTED]\\\" extra", "curl -H \"X-API-Key: \\\"[REDACTED_SECRET]\\\" extra"},
             {"r4-cookie-squote-inner-dquote", "curl -H 'Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Cookie: [REDACTED_SECRET]' https://api.example.com/v1"},
             {"r4-cookie-dquote-inner-squote", "curl -H \"Cookie: 'sid=abc12345'; auth=xyz999888\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
-            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED_SECRET]' https://api.example.com/v1"}
+            {"r4-set-cookie-squote-inner-dquote", "curl -H 'Set-Cookie: \"sid=abc12345\"; auth=xyz999888' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED]' https://api.example.com/v1", "curl -H 'Set-Cookie: [REDACTED_SECRET]' https://api.example.com/v1"},
+            // R5 P1-1 & P1-2 regressions across HUD & OCR
+            {"r5-dbl-esc-auth-bearer", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [REDACTED]\\\"}" , "{\\\"h\\\": \\\"Authorization: \\\\\\\"Bearer [REDACTED_SECRET]\\\"}"} ,
+            {"r5-dbl-esc-auth-digest", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED]\\\"}" , "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED_SECRET]\\\"}"} ,
+            {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key: \"[REDACTED] https://api.example.com/v1", "curl -H \"X-API-Key: \"[REDACTED_SECRET] https://api.example.com/v1"},
+            {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED]", "curl -H \"Cookie: \"[REDACTED_SECRET]"},
+            {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[REDACTED]\"", "\"foo!\"X-API-Key: \"[REDACTED_SECRET]\""},
+            {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[REDACTED]\"", "\"foo!\"Cookie: \"[REDACTED_SECRET]\""},
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\"", "\"foo!\"Authorization: \"Digest [REDACTED_SECRET]\""}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);
