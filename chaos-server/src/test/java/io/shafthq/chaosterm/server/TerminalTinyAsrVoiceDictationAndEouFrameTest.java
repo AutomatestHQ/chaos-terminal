@@ -219,6 +219,9 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrameTest {
                 "env -S \"bash -c\" \"sudo id\"",
                 "env -S \"bash -c\" \"git push\"",
                 "builtin eval \"rm -rf /\"",
+                "eval -- \"sudo id\"",
+                "eval -- \"git push\"",
+                "builtin eval -- \"sudo id\"",
                 "dd if=/dev/urandom of=/dev/sda"
         };
         for (String cmd : destructive) {

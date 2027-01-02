@@ -292,6 +292,9 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             if (SHELL_WRAPPERS.contains(cmd)) {
                 idx++;
                 if ("eval".equals(cmd)) {
+                    if (idx < n && "--".equals(tokens.get(idx))) {
+                        idx++;
+                    }
                     String joined = String.join(" ", tokens.subList(idx, n));
                     return inspectShellPayload(joined, depth + 1);
                 }

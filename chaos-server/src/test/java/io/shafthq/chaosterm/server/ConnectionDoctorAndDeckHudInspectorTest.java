@@ -291,6 +291,54 @@ public final class ConnectionDoctorAndDeckHudInspectorTest {
         }
         Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
                 "OTP 904\uDB40\uDC20321", false)).isEqualTo("OTP [REDACTED_OTP]");
+
+        // R2 regressions: real-tag tracked spans (zero C0 sentinels, zero indexOf O(n^2)/PEM desync, supplementary digits)
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "\uFEFF{\"Authorization\": \"Bearer " + "sk-" + "1234567890/secret_tail\"}", false))
+                .isEqualTo("{\"Authorization\": \"Bearer [REDACTED_TOKEN]\"}")
+                .doesNotContain("secret_tail");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: Bearer \"" + "sk-" + "1234567890\u200B/secret_part_2\"", false))
+                .isEqualTo("Authorization: Bearer \"[REDACTED_TOKEN]\"")
+                .doesNotContain("secret_part_2");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "x-api-key: \"" + "sk-" + "1234567890\u200B+rest_of_key\"", false))
+                .isEqualTo("x-api-key: \"[REDACTED_TOKEN]\"")
+                .doesNotContain("rest_of_key");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: Bearer \"eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc\u200B/extra_secret\"", false))
+                .isEqualTo("Authorization: Bearer \"[REDACTED_TOKEN]\"")
+                .doesNotContain("extra_secret");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: Basic \"" + "sk-" + "1234567890\u200B:topsecret\"", false))
+                .isEqualTo("Authorization: Basic \"[REDACTED_TOKEN]\"")
+                .doesNotContain("topsecret");
+
+        String pemWithOtpText = "-----BEGIN " + "PRIVATE KEY-----\nOTP 904321expires\n-----END PRIVATE KEY-----";
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                pemWithOtpText + "\nOTP 904321\u200Bexpires\n" + "sk-" + "1234567890", false))
+                .isEqualTo("[REDACTED_TOKEN]\nOTP [REDACTED_OTP]expires\n[REDACTED_TOKEN]");
+        String pemWithIdText = "-----BEGIN " + "PRIVATE KEY-----\nID 904321\u200Bversion\n-----END PRIVATE KEY-----";
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                pemWithIdText + "\nID 904321version\n" + "sk-" + "1234567890", false))
+                .isEqualTo("[REDACTED_TOKEN]\nID 904321version\n[REDACTED_TOKEN]");
+        String suppOtp = "\uD835\uDFCE\uD835\uDFCF\uD835\uDFD0\uD835\uDFD1\uD835\uDFD2\uD835\uDFD3";
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "sk-" + "1234567890\u200B OTP " + suppOtp, false))
+                .isEqualTo("[REDACTED_TOKEN] OTP [REDACTED_OTP]");
+
+        String hostilePem = "-----BEGIN " + "PRIVATE KEY-----\n"
+                + "a".repeat(66_000)
+                + "\n-----END PRIVATE KEY-----\n"
+                + "a".repeat(33_000) + "1\u200B " + "sk-" + "1234567890";
+        long t0 = System.nanoTime();
+        String hostileOut = ConnectionDoctorAndDeckHudInspector.redactSensitiveText(hostilePem, false);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        Assertions.assertThat(hostileOut)
+                .startsWith("[REDACTED_TOKEN]\n")
+                .endsWith("1 [REDACTED_TOKEN]")
+                .doesNotContain("1234567890");
+        Assertions.assertThat(elapsedMs).as("100k PEM+Cf payload must stay strictly O(n) (<250ms)").isLessThan(250L);
     }
 
     @Test

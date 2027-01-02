@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.LinearSecretScrubber;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -393,14 +394,12 @@ public final class ConnectionDoctorAndDeckHudInspector {
                     noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
             return redactStandaloneOtpLinear(scrubbed);
         }
-        // Scrub secrets on fully Cf/Tag-stripped text (no space injection), using C0 sentinels
-        // that cannot appear in sanitized text so non-secret slices preserve Cf/Tag OTP boundaries.
-        String tagged = ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
-                noAnsi, "\u0001", "\u0002", "\u0002");
-        if (tagged.equals(noAnsi)) {
-            return stripFormatAndTags(redactStandaloneOtpLinear(withFormat));
-        }
-        return reconstructWithOtpAndFormatStrip(withFormat, noAnsi, tagged, cleanToRaw);
+        // Scrub secrets on fully Cf/Tag-stripped text with real tags while carrying exact O(n)
+        // source indices so surviving runs retain Cf/Tag OTP boundaries without sentinels or indexOf.
+        LinearSecretScrubber.TrackedScrubResult tracked =
+                LinearSecretScrubber.scrubSecretsWithTagsTracked(
+                        noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
+        return reconstructWithOtpAndFormatStrip(withFormat, tracked, cleanToRaw);
     }
 
     /**
@@ -511,56 +510,31 @@ public final class ConnectionDoctorAndDeckHudInspector {
     }
 
     private static String reconstructWithOtpAndFormatStrip(
-            String withFormat, String noAnsi, String tagged, int[] cleanToRaw) {
-        int tLen = tagged.length();
-        int nLen = noAnsi.length();
-        StringBuilder out = new StringBuilder(tLen + 32);
-        int searchFrom = 0;
+            String withFormat,
+            LinearSecretScrubber.TrackedScrubResult tracked,
+            int[] cleanToRaw) {
+        String scrubbed = tracked.text();
+        int sLen = scrubbed.length();
+        StringBuilder out = new StringBuilder(sLen + 16);
         int i = 0;
-        while (i < tLen) {
-            char c = tagged.charAt(i);
-            if (c == '\u0001') {
-                out.append("[REDACTED_JWT]");
+        while (i < sLen) {
+            int origStart = tracked.sourceIndexAt(i);
+            if (origStart < 0) {
+                out.append(scrubbed.charAt(i));
                 i++;
                 continue;
             }
-            if (c == '\u0002') {
-                out.append("[REDACTED_TOKEN]");
-                i++;
-                continue;
+            int runEnd = i + 1;
+            int expectedOrig = origStart + 1;
+            while (runEnd < sLen && tracked.sourceIndexAt(runEnd) == expectedOrig) {
+                runEnd++;
+                expectedOrig++;
             }
-            int chunkStart = i;
-            boolean hasDigit = false;
-            while (i < tLen && tagged.charAt(i) != '\u0001' && tagged.charAt(i) != '\u0002') {
-                if (Character.isDigit(tagged.charAt(i))) {
-                    hasDigit = true;
-                }
-                i++;
-            }
-            String chunk = tagged.substring(chunkStart, i);
-            int chunkLen = chunk.length();
-            if (!hasDigit) {
-                out.append(chunk);
-                searchFrom = Math.min(nLen, searchFrom + chunkLen);
-                continue;
-            }
-            int matchPos;
-            if (chunkStart == 0) {
-                matchPos = 0;
-            } else if (i == tLen) {
-                matchPos = nLen - chunkLen;
-            } else {
-                matchPos = noAnsi.indexOf(chunk, searchFrom);
-            }
-            if (matchPos >= 0 && matchPos + chunkLen <= nLen) {
-                int rawStart = cleanToRaw[matchPos];
-                int rawEnd = cleanToRaw[matchPos + chunkLen];
-                String rawSlice = withFormat.substring(rawStart, rawEnd);
-                out.append(stripFormatAndTags(redactStandaloneOtpLinear(rawSlice)));
-                searchFrom = matchPos + chunkLen;
-            } else {
-                out.append(redactStandaloneOtpLinear(chunk));
-            }
+            int rawStart = cleanToRaw[origStart];
+            int rawEnd = cleanToRaw[expectedOrig];
+            String rawSlice = withFormat.substring(rawStart, rawEnd);
+            out.append(stripFormatAndTags(redactStandaloneOtpLinear(rawSlice)));
+            i = runEnd;
         }
         return out.toString();
     }
