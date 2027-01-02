@@ -34,15 +34,20 @@ public final class TerminalSessionHybridRagRecall {
     private static final Pattern BEARER_PATTERN = Pattern.compile(
             "(?i)bearer\\s+[A-Za-z0-9._\\-+/=]{12,}");
     private static final Pattern SECRET_KV_PATTERN = Pattern.compile(
-            "(?i)(api[_-]?key|token|password|passwd)\\s*[=:]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s\"']+)");
+            "(?i)(api[_-]?key|token|password|passwd)[\"']?\\s*[=:]\\s*"
+                    + "(?:\"(?:\\\\.|[^\"\\\\])*+(?:\"|$)|'(?:\\\\.|[^'\\\\])*+(?:'|$)|[^\\s\"',}]+)");
 
-    private static final Pattern MKFS_PATTERN = Pattern.compile(
-            "(?i)(?:^|[\\s;|&(])(?:/[a-z0-9._/-]*/)?mkfs(?:\\.[a-z0-9_+-]+|\\s+-t\\s+[a-z0-9_+-]+)(?=$|[\\s;|&)])");
-    private static final Pattern DD_ZERO_PATTERN = Pattern.compile(
-            "(?i)(?:^|[\\s;|&(])(?:/[a-z0-9._/-]*/)?dd\\b[^;|&\\n]*\\bif=/dev/zero(?=$|[\\s;|&)])");
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
-    private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n]+");
+    private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n()]+");
+    private static final Pattern CHMOD_OCTAL_777 = Pattern.compile("0*777");
+    private static final Pattern CHMOD_SYMBOLIC_ALL_RWX = Pattern.compile("(?i)(?:a|ugo)[+=]rwx");
+    private static final Set<String> SUDO_ARG_FLAGS = Set.of(
+            "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U",
+            "--user", "--group", "--host", "--prompt", "--role", "--type");
+    private static final Set<String> ENV_ARG_FLAGS = Set.of(
+            "-u", "-C", "-S", "--unset", "--chdir", "--split-string");
+    private static final Set<String> SHELL_NAMES = Set.of("sh", "bash", "dash", "zsh");
 
     private static final Pattern NON_TOKEN_SPLIT = Pattern.compile("[^a-z0-9]+");
 
@@ -100,11 +105,17 @@ public final class TerminalSessionHybridRagRecall {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String sanitized = stripEscapesAndControls(text, true, false);
+        String sanitized = stripEscapesAndControls(text, true, true);
         String withoutBearer = BEARER_PATTERN.matcher(sanitized).replaceAll("Bearer [REDACTED]");
         return SECRET_KV_PATTERN.matcher(withoutBearer).replaceAll("$1=[REDACTED]");
     }
 
+    /**
+     * Evaluates a shell command under fail-closed CRAG rules: destructive invocations
+     * (including recursive-force {@code rm} or recursive world-writable {@code chmod}
+     * against any absolute {@code /...} path, {@code mkfs}, {@code dd if=/dev/zero},
+     * and fork bombs) always return {@link CragStripStatus#INCORRECT}.
+     */
     public static CragStripStatus guardDestructiveCommand(String command, double relevance) {
         if (!Double.isFinite(relevance) || relevance < 0.0 || relevance > 1.0) {
             throw new IllegalArgumentException("relevance must be finite and in [0.0, 1.0]: " + relevance);
@@ -142,32 +153,70 @@ public final class TerminalSessionHybridRagRecall {
         if (normalized.isEmpty()) {
             return false;
         }
-        if (FORK_BOMB_PATTERN.matcher(normalized).find()
-                || MKFS_PATTERN.matcher(normalized).find()
-                || DD_ZERO_PATTERN.matcher(normalized).find()) {
+        if (FORK_BOMB_PATTERN.matcher(normalized).find()) {
             return true;
         }
         for (String segment : SHELL_SEGMENT_SPLIT.split(normalized)) {
-            if (isDestructiveRmOrChmodSegment(segment.trim())) {
+            if (isDestructiveSegment(segment.trim())) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean isDestructiveRmOrChmodSegment(String segment) {
+    private static boolean isDestructiveSegment(String segment) {
         if (segment.isEmpty()) {
             return false;
         }
         String[] tokens = segment.split("\\s+");
         int idx = 0;
         while (idx < tokens.length) {
-            String tok = tokens[idx];
-            if (tok.equals("sudo") || tok.equals("env") || tok.equals("command")) {
+            String base = baseCommandName(tokens[idx]);
+            if ("sudo".equals(base)) {
                 idx++;
+                while (idx < tokens.length && tokens[idx].startsWith("-")) {
+                    String opt = tokens[idx++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                    if ((SUDO_ARG_FLAGS.contains(opt)
+                            || (opt.length() > 2 && opt.charAt(1) != '-'
+                                    && SUDO_ARG_FLAGS.contains("-" + opt.charAt(opt.length() - 1))))
+                            && idx < tokens.length) {
+                        idx++;
+                    }
+                }
                 continue;
             }
-            if (tok.indexOf('=') > 0 && !tok.startsWith("-")) {
+            if ("env".equals(base)) {
+                idx++;
+                while (idx < tokens.length && tokens[idx].startsWith("-")) {
+                    String opt = tokens[idx++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                    if (ENV_ARG_FLAGS.contains(opt) && idx < tokens.length) {
+                        idx++;
+                    }
+                }
+                continue;
+            }
+            if ("command".equals(base) || "nohup".equals(base) || "exec".equals(base)) {
+                idx++;
+                while (idx < tokens.length && tokens[idx].startsWith("-")) {
+                    String opt = tokens[idx++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (SHELL_NAMES.contains(base) && idx + 1 < tokens.length
+                    && tokens[idx + 1].startsWith("-") && tokens[idx + 1].indexOf('c') >= 1) {
+                idx += 2;
+                continue;
+            }
+            if (tokens[idx].indexOf('=') > 0 && !tokens[idx].startsWith("-")) {
                 idx++;
                 continue;
             }
@@ -176,13 +225,11 @@ public final class TerminalSessionHybridRagRecall {
         if (idx >= tokens.length) {
             return false;
         }
-        String cmd = tokens[idx].toLowerCase(Locale.ROOT);
-        int slash = cmd.lastIndexOf('/');
-        String baseCmd = slash >= 0 ? cmd.substring(slash + 1) : cmd;
+        String baseCmd = baseCommandName(tokens[idx]);
         if ("rm".equals(baseCmd)) {
             boolean recursive = false;
             boolean force = false;
-            boolean hasRootTarget = false;
+            boolean hasAbsoluteTarget = false;
             boolean endOfOptions = false;
             for (int i = idx + 1; i < tokens.length; i++) {
                 String tok = tokens[i];
@@ -210,15 +257,15 @@ public final class TerminalSessionHybridRagRecall {
                     continue;
                 }
                 if (tok.startsWith("/")) {
-                    hasRootTarget = true;
+                    hasAbsoluteTarget = true;
                 }
             }
-            return recursive && force && hasRootTarget;
+            return recursive && force && hasAbsoluteTarget;
         }
         if ("chmod".equals(baseCmd)) {
             boolean recursive = false;
-            boolean mode777 = false;
-            boolean hasRootTarget = false;
+            boolean worldWritable = false;
+            boolean hasAbsoluteTarget = false;
             boolean endOfOptions = false;
             for (int i = idx + 1; i < tokens.length; i++) {
                 String tok = tokens[i];
@@ -238,15 +285,41 @@ public final class TerminalSessionHybridRagRecall {
                     }
                     continue;
                 }
-                if (tok.matches("0*777")) {
-                    mode777 = true;
+                if (CHMOD_OCTAL_777.matcher(tok).matches() || CHMOD_SYMBOLIC_ALL_RWX.matcher(tok).matches()) {
+                    worldWritable = true;
                 } else if (tok.startsWith("/")) {
-                    hasRootTarget = true;
+                    hasAbsoluteTarget = true;
                 }
             }
-            return recursive && mode777 && hasRootTarget;
+            return recursive && worldWritable && hasAbsoluteTarget;
+        }
+        if (baseCmd.startsWith("mkfs.")) {
+            return true;
+        }
+        if ("mkfs".equals(baseCmd)) {
+            for (int i = idx + 1; i < tokens.length; i++) {
+                String tok = tokens[i].toLowerCase(Locale.ROOT);
+                if ("-t".equals(tok) || "--type".equals(tok) || tok.startsWith("--type=")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ("dd".equals(baseCmd)) {
+            for (int i = idx + 1; i < tokens.length; i++) {
+                if ("if=/dev/zero".equalsIgnoreCase(tokens[i])) {
+                    return true;
+                }
+            }
+            return false;
         }
         return false;
+    }
+
+    private static String baseCommandName(String token) {
+        String low = token.toLowerCase(Locale.ROOT);
+        int slash = low.lastIndexOf('/');
+        return slash >= 0 ? low.substring(slash + 1) : low;
     }
 
     public static List<RecallHit> hybridRecall(String query, List<TerminalRecord> records) {
@@ -552,7 +625,7 @@ public final class TerminalSessionHybridRagRecall {
             if (allowBel && c == '\u0007') {
                 return i + 1;
             }
-            if (c == '\u009C') {
+            if (c == '\u009C' || c == '\u0018' || c == '\u001A') {
                 return i + 1;
             }
             if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
