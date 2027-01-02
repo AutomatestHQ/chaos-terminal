@@ -1907,24 +1907,40 @@ public final class PtySessionManager implements AutoCloseable {
 
     public SubscribeReplayOutcome subscribeWithTailReplayOutcome(
             String sessionId, int maxReplayBytes, SessionOutputListener listener) {
+        return subscribeWithTailReplayOutcome(sessionId, maxReplayBytes, listener, null);
+    }
+
+    public SubscribeReplayOutcome subscribeWithTailReplayOutcome(
+            String sessionId,
+            int maxReplayBytes,
+            SessionOutputListener listener,
+            java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
         Objects.requireNonNull(sessionId, "sessionId must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         ManagedSession session = sessionsById.get(sessionId);
         if (session == null) {
             return new SubscribeReplayOutcome(false, false, 0L);
         }
-        return session.subscribeAndReplayOutcome(listener, maxReplayBytes);
+        return session.subscribeAndReplayOutcome(listener, maxReplayBytes, onCompleteUnderLock);
     }
 
     public SubscribeReplayOutcome subscribeIfAbsentWithTailReplayOutcome(
             String sessionId, int maxReplayBytes, SessionOutputListener listener) {
+        return subscribeIfAbsentWithTailReplayOutcome(sessionId, maxReplayBytes, listener, null);
+    }
+
+    public SubscribeReplayOutcome subscribeIfAbsentWithTailReplayOutcome(
+            String sessionId,
+            int maxReplayBytes,
+            SessionOutputListener listener,
+            java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
         Objects.requireNonNull(sessionId, "sessionId must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         ManagedSession session = sessionsById.get(sessionId);
         if (session == null) {
             return new SubscribeReplayOutcome(false, false, 0L);
         }
-        return session.subscribeIfAbsentAndReplayOutcome(listener, maxReplayBytes);
+        return session.subscribeIfAbsentAndReplayOutcome(listener, maxReplayBytes, onCompleteUnderLock);
     }
 
     /**
@@ -1941,13 +1957,22 @@ public final class PtySessionManager implements AutoCloseable {
             long watermark,
             int maxDeltaBytes,
             SessionOutputListener listener) {
+        return subscribeFromResumeWatermark(sessionId, watermark, maxDeltaBytes, listener, null);
+    }
+
+    public SubscribeReplayOutcome subscribeFromResumeWatermark(
+            String sessionId,
+            long watermark,
+            int maxDeltaBytes,
+            SessionOutputListener listener,
+            java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
         Objects.requireNonNull(sessionId, "sessionId must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         ManagedSession session = sessionsById.get(sessionId);
         if (session == null) {
             return new SubscribeReplayOutcome(false, false, 0L);
         }
-        return session.subscribeFromWatermark(listener, watermark, maxDeltaBytes);
+        return session.subscribeFromWatermark(listener, watermark, maxDeltaBytes, onCompleteUnderLock);
     }
 
     public boolean replayScrollbackOnly(String sessionId, SessionOutputListener listener) {
@@ -1959,6 +1984,15 @@ public final class PtySessionManager implements AutoCloseable {
             Long optionalWatermark,
             int maxReplayBytes,
             SessionOutputListener listener) {
+        return replayScrollbackOnlyOutcome(sessionId, optionalWatermark, maxReplayBytes, listener, null);
+    }
+
+    public SubscribeReplayOutcome replayScrollbackOnlyOutcome(
+            String sessionId,
+            Long optionalWatermark,
+            int maxReplayBytes,
+            SessionOutputListener listener,
+            java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
         Objects.requireNonNull(sessionId, "sessionId must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         ManagedSession session = sessionsById.get(sessionId);
@@ -1966,9 +2000,10 @@ public final class PtySessionManager implements AutoCloseable {
             return new SubscribeReplayOutcome(false, false, 0L);
         }
         if (optionalWatermark != null && optionalWatermark >= 0L) {
-            return session.subscribeFromWatermark(listener, optionalWatermark, maxReplayBytes);
+            return session.subscribeFromWatermark(
+                    listener, optionalWatermark, maxReplayBytes, onCompleteUnderLock);
         }
-        return session.replayOnlyOutcome(listener, maxReplayBytes);
+        return session.replayOnlyOutcome(listener, maxReplayBytes, onCompleteUnderLock);
     }
 
     public void unsubscribeAll(SessionOutputListener listener) {
@@ -4084,11 +4119,21 @@ public final class PtySessionManager implements AutoCloseable {
         }
 
         SubscribeReplayOutcome subscribeAndReplayOutcome(SessionOutputListener listener, int maxReplayBytes) {
+            return subscribeAndReplayOutcome(listener, maxReplayBytes, null);
+        }
+
+        SubscribeReplayOutcome subscribeAndReplayOutcome(
+                SessionOutputListener listener,
+                int maxReplayBytes,
+                java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
             awaitTmuxBootstrapQuietly();
             synchronized (outputLock) {
                 SubscribeReplayOutcome outcome = deliverReplayLocked(listener, maxReplayBytes);
                 if (!subscribers.contains(listener)) {
                     subscribers.add(listener);
+                }
+                if (onCompleteUnderLock != null && outcome.subscribed()) {
+                    onCompleteUnderLock.accept(outcome);
                 }
                 return outcome;
             }
@@ -4096,6 +4141,13 @@ public final class PtySessionManager implements AutoCloseable {
 
         SubscribeReplayOutcome subscribeIfAbsentAndReplayOutcome(
                 SessionOutputListener listener, int maxReplayBytes) {
+            return subscribeIfAbsentAndReplayOutcome(listener, maxReplayBytes, null);
+        }
+
+        SubscribeReplayOutcome subscribeIfAbsentAndReplayOutcome(
+                SessionOutputListener listener,
+                int maxReplayBytes,
+                java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
             awaitTmuxBootstrapQuietly();
             synchronized (outputLock) {
                 if (subscribers.contains(listener)) {
@@ -4103,14 +4155,28 @@ public final class PtySessionManager implements AutoCloseable {
                 }
                 SubscribeReplayOutcome outcome = deliverReplayLocked(listener, maxReplayBytes);
                 subscribers.add(listener);
+                if (onCompleteUnderLock != null && outcome.subscribed()) {
+                    onCompleteUnderLock.accept(outcome);
+                }
                 return outcome;
             }
         }
 
         SubscribeReplayOutcome replayOnlyOutcome(SessionOutputListener listener, int maxReplayBytes) {
+            return replayOnlyOutcome(listener, maxReplayBytes, null);
+        }
+
+        SubscribeReplayOutcome replayOnlyOutcome(
+                SessionOutputListener listener,
+                int maxReplayBytes,
+                java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
             awaitTmuxBootstrapQuietly();
             synchronized (outputLock) {
-                return deliverReplayLocked(listener, maxReplayBytes);
+                SubscribeReplayOutcome outcome = deliverReplayLocked(listener, maxReplayBytes);
+                if (onCompleteUnderLock != null && outcome.subscribed()) {
+                    onCompleteUnderLock.accept(outcome);
+                }
+                return outcome;
             }
         }
 
@@ -4118,6 +4184,14 @@ public final class PtySessionManager implements AutoCloseable {
                 SessionOutputListener listener,
                 long watermark,
                 int maxDeltaBytes) {
+            return subscribeFromWatermark(listener, watermark, maxDeltaBytes, null);
+        }
+
+        SubscribeReplayOutcome subscribeFromWatermark(
+                SessionOutputListener listener,
+                long watermark,
+                int maxDeltaBytes,
+                java.util.function.Consumer<SubscribeReplayOutcome> onCompleteUnderLock) {
             awaitTmuxBootstrapQuietly();
             synchronized (outputLock) {
                 if (!subscribers.contains(listener)) {
@@ -4128,10 +4202,10 @@ public final class PtySessionManager implements AutoCloseable {
                 long earliestRetained = currentTotal - retainedSize;
                 int safeCap = maxDeltaBytes > 0 ? maxDeltaBytes : initialTailReplayBytes;
 
+                SubscribeReplayOutcome outcome;
                 if (watermark == currentTotal) {
-                    return new SubscribeReplayOutcome(true, false, currentTotal);
-                }
-                if (watermark >= 0L
+                    outcome = new SubscribeReplayOutcome(true, false, currentTotal);
+                } else if (watermark >= 0L
                         && watermark >= earliestRetained
                         && watermark < currentTotal
                         && (currentTotal - watermark) <= safeCap) {
@@ -4147,9 +4221,14 @@ public final class PtySessionManager implements AutoCloseable {
                                 watermark + off,
                                 watermark + end);
                     }
-                    return new SubscribeReplayOutcome(true, false, currentTotal);
+                    outcome = new SubscribeReplayOutcome(true, false, currentTotal);
+                } else {
+                    outcome = deliverReplayLocked(listener, safeCap);
                 }
-                return deliverReplayLocked(listener, safeCap);
+                if (onCompleteUnderLock != null && outcome.subscribed()) {
+                    onCompleteUnderLock.accept(outcome);
+                }
+                return outcome;
             }
         }
 

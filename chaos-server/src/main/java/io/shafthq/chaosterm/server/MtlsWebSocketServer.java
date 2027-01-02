@@ -327,11 +327,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                 if (client.attachNewSessionQuietlyIfArmed(sessionId)) {
                     continue;
                 }
-                PtySessionManager.SubscribeReplayOutcome outcome = ptyManager.subscribeIfAbsentWithTailReplayOutcome(
-                        sessionId, ptyManager.initialTailReplayBytes(), client.outputListener);
-                if (outcome.subscribed()) {
-                    client.enqueueReplayCompleteMarker(sessionId, outcome.truncated(), outcome.endOffset());
-                }
+                ptyManager.subscribeIfAbsentWithTailReplayOutcome(
+                        sessionId,
+                        ptyManager.initialTailReplayBytes(),
+                        client.outputListener,
+                        completed -> client.enqueueReplayCompleteMarker(
+                                sessionId, completed.truncated(), completed.endOffset()));
             }
         };
         this.sessionExitBroadcastHook = (sessionId, exitCode) -> {
@@ -756,11 +757,21 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             String sid = summary.sessionId();
             subscribedIds.add(sid);
             Long wm = (resumeWatermarks != null) ? resumeWatermarks.get(sid) : null;
-            PtySessionManager.SubscribeReplayOutcome outcome = (wm != null && wm >= 0L)
-                    ? ptyManager.subscribeFromResumeWatermark(sid, wm, tailCap, clientConn.outputListener)
-                    : ptyManager.subscribeWithTailReplayOutcome(sid, tailCap, clientConn.outputListener);
-            if (outcome.subscribed()) {
-                clientConn.enqueueReplayCompleteMarker(sid, outcome.truncated(), outcome.endOffset());
+            if (wm != null && wm >= 0L) {
+                ptyManager.subscribeFromResumeWatermark(
+                        sid,
+                        wm,
+                        tailCap,
+                        clientConn.outputListener,
+                        completed -> clientConn.enqueueReplayCompleteMarker(
+                                sid, completed.truncated(), completed.endOffset()));
+            } else {
+                ptyManager.subscribeWithTailReplayOutcome(
+                        sid,
+                        tailCap,
+                        clientConn.outputListener,
+                        completed -> clientConn.enqueueReplayCompleteMarker(
+                                sid, completed.truncated(), completed.endOffset()));
             }
         }
 
@@ -846,11 +857,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             String sid = summary.sessionId();
             if (subscribedIds.add(sid)) {
                 anyMissed = true;
-                PtySessionManager.SubscribeReplayOutcome outcome = ptyManager.subscribeIfAbsentWithTailReplayOutcome(
-                        sid, tailCap, clientConn.outputListener);
-                if (outcome.subscribed()) {
-                    clientConn.enqueueReplayCompleteMarker(sid, outcome.truncated(), outcome.endOffset());
-                }
+                ptyManager.subscribeIfAbsentWithTailReplayOutcome(
+                        sid,
+                        tailCap,
+                        clientConn.outputListener,
+                        completed -> clientConn.enqueueReplayCompleteMarker(
+                                sid, completed.truncated(), completed.endOffset()));
             }
         }
         if (anyMissed) {
@@ -2578,10 +2590,8 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     sessionsNeedingSelfHeal.remove(sid);
                     sessionsNeedingAuthHeal.remove(sid);
                     lastAuthHealNs.put(sid, commitNow);
-                    if (inFlightReplaySessions.contains(sid)) {
-                        outputQueue.addLast(new PendingOutputChunk(
-                                sid, new byte[0], false, true, true, UNWATERMARKED_OFFSET, UNWATERMARKED_OFFSET));
-                    }
+                    // Do not emit a premature SESSION_REPLAY_COMPLETE before the replacement snapshot;
+                    // the single authoritative completion marker below closes the stream cleanly.
                     int tgt = coalesceChunkTargetBytes();
                     for (int i = 0; i < d.length; i += tgt) {
                         int e = Math.min(d.length, i + tgt);
@@ -3391,9 +3401,12 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     : effectiveExplicitAttachReplayBytes(PtySessionManager.SCROLLBACK_BUFFER_BYTES);
 
             PtySessionManager.SubscribeReplayOutcome outcome = ptyManager.replayScrollbackOnlyOutcome(
-                    sid, requestedWatermark, maxBytes, this.outputListener);
+                    sid,
+                    requestedWatermark,
+                    maxBytes,
+                    this.outputListener,
+                    completed -> enqueueReplayCompleteMarker(sid, completed.truncated(), completed.endOffset()));
             if (outcome.subscribed()) {
-                enqueueReplayCompleteMarker(sid, outcome.truncated(), outcome.endOffset());
                 return;
             }
 

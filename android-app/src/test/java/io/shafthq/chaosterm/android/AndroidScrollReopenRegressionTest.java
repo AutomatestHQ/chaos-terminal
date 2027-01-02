@@ -1,0 +1,163 @@
+package io.shafthq.chaosterm.android;
+
+import io.shafthq.chaosterm.core.AnsiTerminalBuffer.StyledLine;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.assertj.core.api.Assertions;
+import org.testng.annotations.Test;
+
+/**
+ * Pure-JVM Android regression tests for CT-SCROLL-REOPEN-E1 (#449):
+ * BUG-1 scroll-paused submitLines return value, BUG-2 lazy history expansion anchor guard,
+ * BUG-3 zero-SIGWINCH partial banner dismiss, BUG-4 per-session banner dismissal map,
+ * and BUG-5 cold-reopen IME auto-pop suppression.
+ */
+public class AndroidScrollReopenRegressionTest {
+
+    private static Path resolveAndroidMainRoot() {
+        Path direct = Path.of("android-app/src/main");
+        if (Files.isDirectory(direct)) {
+            return direct;
+        }
+        return Path.of("src/main");
+    }
+
+    private static List<StyledLine> sampleLines(String text) {
+        return List.of(new StyledLine(0L, Collections.emptyList(), false, text));
+    }
+
+    @Test
+    public void deferredLayoutCommitMachineSubmitLinesReturnsFalseWhileScrollPaused() {
+        TerminalSessionAdapter.ScrollPauseCoordinator coordinator =
+                new TerminalSessionAdapter.ScrollPauseCoordinator();
+        TerminalSessionAdapter.LayoutStateBridge bridge =
+                new TerminalSessionAdapter.LayoutStateBridge() {
+                    @Override
+                    public boolean isInLayout() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean isAttachedToWindow() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean postNextFrame(Runnable action) {
+                        action.run();
+                        return true;
+                    }
+                };
+        AtomicInteger commitCount = new AtomicInteger(0);
+        TerminalSessionAdapter.DeferredLayoutCommitMachine machine =
+                new TerminalSessionAdapter.DeferredLayoutCommitMachine(
+                        coordinator,
+                        bridge,
+                        new TerminalSessionAdapter.DeferredLayoutCommitMachine.CommitHooks() {
+                            @Override
+                            public TerminalSessionAdapter.ScrollAnchor capturePreCommitAnchor(
+                                    String committedSessionId, List<StyledLine> committedLines) {
+                                return null;
+                            }
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    TerminalSessionAdapter.ScrollAnchor capturedAnchor,
+                                    List<StyledLine> newCommittedLines,
+                                    boolean wasSessionSwitch,
+                                    boolean wasDeferred) {
+                                commitCount.incrementAndGet();
+                            }
+                        });
+
+        // Initial unpaused submit commits and returns true.
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("line 1\r\n"))).isTrue();
+        Assertions.assertThat(commitCount.get()).isEqualTo(1);
+
+        // User scrolls up -> adapter is scroll-paused; spinner redraw ticks must return false.
+        machine.setScrollPaused(true);
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("spinner tick 1\r\n")))
+                .isFalse();
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("spinner tick 2\r\n")))
+                .isFalse();
+        Assertions.assertThat(commitCount.get()).isEqualTo(1);
+        Assertions.assertThat(coordinator.hasPendingPausedUpdate()).isTrue();
+
+        // Switching to another session breaks pause and commits immediately (returns true).
+        Assertions.assertThat(machine.submitLines("orch", sampleLines("other session\r\n")))
+                .isTrue();
+        Assertions.assertThat(commitCount.get()).isEqualTo(2);
+    }
+
+    @Test
+    public void partialBannerDismissalPersistsPerSessionAndReplayGeneration() throws Exception {
+        TerminalUiKit.WorkspaceChromeViews chrome =
+                new TerminalUiKit.WorkspaceChromeViews(null, null);
+
+        // Session HRSD gen 1 starts undismissed.
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("hrsd", 1L)).isFalse();
+
+        // Trigger autoDismissPartialBannerRunnable via reflection (simulates banner auto-dismiss).
+        java.lang.reflect.Field f =
+                TerminalUiKit.WorkspaceChromeViews.class.getDeclaredField(
+                        "autoDismissPartialBannerRunnable");
+        f.setAccessible(true);
+        ((Runnable) f.get(chrome)).run();
+
+        // HRSD gen 1 stays dismissed even after switching to Orchestrator and back.
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("hrsd", 1L)).isTrue();
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("orch", 1L)).isFalse();
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("hrsd", 1L)).isTrue();
+
+        // Spawning a brand-new session resets only the new session, not HRSD.
+        chrome.resetPartialBannerDismissedForSession("new-session");
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("hrsd", 1L)).isTrue();
+
+        // A fresh reconnect replay generation on HRSD shows the banner again once.
+        Assertions.assertThat(chrome.isPartialBannerDismissedForSession("hrsd", 2L)).isFalse();
+    }
+
+    @Test
+    public void verifyColdReopenImeBannerAndLazyHistorySourceContracts() throws Exception {
+        Path root = resolveAndroidMainRoot();
+        String manifest = Files.readString(root.resolve("AndroidManifest.xml"));
+        String mainSrc =
+                Files.readString(
+                        root.resolve("java/io/shafthq/chaosterm/android/MainActivity.java"));
+        String dockSrc =
+                Files.readString(
+                        root.resolve(
+                                "java/io/shafthq/chaosterm/android/TerminalKeyDockController.java"));
+        String uiKitSrc =
+                Files.readString(
+                        root.resolve("java/io/shafthq/chaosterm/android/TerminalUiKit.java"));
+        String viewportSrc =
+                Files.readString(
+                        root.resolve(
+                                "java/io/shafthq/chaosterm/android/ViewportScrollAndZoomController.java"));
+
+        // BUG-5: IME auto-pop suppression on cold reopen.
+        Assertions.assertThat(manifest)
+                .contains("android:windowSoftInputMode=\"stateHidden|adjustResize\"");
+        Assertions.assertThat(dockSrc).contains("void setRawInputModeWithoutFocus(boolean nextRaw)");
+        Assertions.assertThat(dockSrc).contains("setRawInputModeWithoutFocus(targetRaw);");
+        Assertions.assertThat(mainSrc)
+                .contains("keyDockController.setRawInputModeWithoutFocus(defaultRaw);");
+
+        // BUG-2: Lazy history expansion disarms post-replay pin and captures anchor.
+        Assertions.assertThat(viewportSrc)
+                .contains("expandCtrl.onLazyHistoryExpansionStarted();");
+        Assertions.assertThat(viewportSrc)
+                .contains("captureCurrentAnchorIfBrowsedUp(expandCtrl);");
+
+        // BUG-3 & BUG-4: Zero-SIGWINCH latch on banner toggle + per-session dismissal map.
+        Assertions.assertThat(uiKitSrc)
+                .contains("boundViewportController.suppressNextHeaderHeightResizeForZeroSigwinchPill();");
+        Assertions.assertThat(mainSrc)
+                .contains("chromeViews.isPartialBannerDismissedForSession(");
+        Assertions.assertThat(mainSrc).doesNotContain("chromeViews.resetPartialBannerDismissed();");
+    }
+}

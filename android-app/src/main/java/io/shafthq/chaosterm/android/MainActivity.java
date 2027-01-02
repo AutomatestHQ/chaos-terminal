@@ -743,6 +743,13 @@ public final class MainActivity extends Activity
                 && !active.isReplayInProgress()
                 && active.partialReplay()
                 && !active.hasRequestedFullHistory()) {
+            if (viewportController != null) {
+                TerminalScrollController expandCtrl = viewportController.activeScrollController();
+                if (expandCtrl.mode() == TerminalScrollController.Mode.USER_BROWSED_UP) {
+                    expandCtrl.onLazyHistoryExpansionStarted();
+                    viewportController.captureCurrentAnchorIfBrowsedUp(expandCtrl);
+                }
+            }
             wsClient.requestFullSessionAttach(active.sessionId());
         }
     }
@@ -1928,7 +1935,6 @@ public final class MainActivity extends Activity
                     || currentRev != lastRenderedRevision) {
                 lastRenderedSessionId = active.sessionId();
                 lastRenderedRevision = currentRev;
-                snapshotCommitted = true;
 
                 if (sameSession && scrollCtrl.mode() == TerminalScrollController.Mode.USER_BROWSED_UP) {
                     viewportController.captureCurrentAnchorIfBrowsedUp(scrollCtrl);
@@ -1955,10 +1961,11 @@ public final class MainActivity extends Activity
                         !useSmoothLiveTailFollow
                                 && scrollCtrl.isFollowingTail()
                                 && globalAutoFollowEnabled);
-                terminalAdapter.submitLines(
-                        active.sessionId(),
-                        active.snapshotDisplayLines(),
-                        useSmoothLiveTailFollow);
+                snapshotCommitted =
+                        terminalAdapter.submitLines(
+                                active.sessionId(),
+                                active.snapshotDisplayLines(),
+                                useSmoothLiveTailFollow);
                 terminalAdapter.setForceWasAtBottomOverride(false);
                 copySheetController.refreshFindMatchesOnOutputIfOpen();
             }
@@ -1986,13 +1993,18 @@ public final class MainActivity extends Activity
                     viewportController.applyScrollAction(outAction);
                 }
             } else {
+                if (!snapshotCommitted && addedLines > 0) {
+                    scrollCtrl.onDeferredOutputWhilePaused(addedLines);
+                }
                 viewportController.syncJumpPillUi();
             }
         }
 
         if (wsAuthed) {
             transitionToState(
-                    active.partialReplay() && !chromeViews.isPartialBannerDismissed()
+                    active.partialReplay()
+                                    && !chromeViews.isPartialBannerDismissedForSession(
+                                            active.sessionId(), active.lastReplayGeneration())
                             ? UiState.PARTIAL
                             : UiState.DEFAULT);
             persistWorkspaceSnapshotThrottled();
@@ -2129,7 +2141,6 @@ public final class MainActivity extends Activity
         }
         String previousSessionId = activeSessionId;
         activeSessionId = sessionId;
-        chromeViews.resetPartialBannerDismissed();
         recomputeCompanionHudForActiveSession();
         if (previousSessionId != null && wsClient != null) {
             TerminalSessionModel previous = wsClient.getSession(previousSessionId);
@@ -2578,7 +2589,7 @@ public final class MainActivity extends Activity
                             + " ("
                             + newlyStartedSessionId
                             + ")");
-            chromeViews.resetPartialBannerDismissed();
+            chromeViews.resetPartialBannerDismissedForSession(newlyStartedSessionId);
             keyDockController.dismissCommandEchoChipImmediate();
             // P0-AND-03: Submit the newly created session's buffer FIRST before pinning or resizing.
             commitSessionBufferBeforeSwitch(spawnedModel);
@@ -3433,7 +3444,7 @@ public final class MainActivity extends Activity
     @Override
     public void setDefaultRawInputMode(boolean defaultRaw) {
         this.defaultRawInputMode = defaultRaw;
-        keyDockController.setRawInputMode(defaultRaw);
+        keyDockController.setRawInputModeWithoutFocus(defaultRaw);
         persistWorkspacePrefsAsync();
     }
 

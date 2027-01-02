@@ -409,6 +409,7 @@ final class TerminalKeyDockController {
     private final CommandHistoryNavigator historyNavigator = new CommandHistoryNavigator();
 
     private boolean rawInputMode = false;
+    private boolean suppressAutoFocusOnRawModeChange = false;
     private boolean fnTrayExpanded = false;
     private boolean imeVisible = false;
     private boolean lastHadDraftText = false;
@@ -589,7 +590,7 @@ final class TerminalKeyDockController {
         } else if (diskCache != null && historyNavigator.isEmpty()) {
             historyNavigator.restoreState(diskCache.loadCommandHistory(), -1, "");
         }
-        setRawInputMode(targetRaw);
+        setRawInputModeWithoutFocus(targetRaw);
         setFnTrayExpanded(targetFn);
         if (!targetRaw && savedDraft != null && !savedDraft.isEmpty() && commandEditText != null) {
             commandEditText.setText(savedDraft);
@@ -3037,6 +3038,16 @@ final class TerminalKeyDockController {
         setRawInputMode(!rawInputMode);
     }
 
+    void setRawInputModeWithoutFocus(boolean nextRaw) {
+        boolean prev = suppressAutoFocusOnRawModeChange;
+        suppressAutoFocusOnRawModeChange = true;
+        try {
+            setRawInputMode(nextRaw);
+        } finally {
+            suppressAutoFocusOnRawModeChange = prev;
+        }
+    }
+
     void setRawInputMode(boolean nextRaw) {
         if (commandEditText != null) {
             commandEditText.resetVirtualComposingState();
@@ -3080,7 +3091,9 @@ final class TerminalKeyDockController {
             commandEditText.setCursorVisible(false);
             commandEditText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             commandEditText.setLayoutParams(new LinearLayout.LayoutParams(rawPx, rawPx, 0f));
-            commandEditText.requestFocus();
+            if (!suppressAutoFocusOnRawModeChange) {
+                commandEditText.requestFocus();
+            }
 
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
             syncComposerBubbleStroke();
@@ -3113,7 +3126,9 @@ final class TerminalKeyDockController {
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lineCmdLp.gravity = Gravity.BOTTOM;
             commandEditText.setLayoutParams(lineCmdLp);
-            commandEditText.requestFocus();
+            if (!suppressAutoFocusOnRawModeChange) {
+                commandEditText.requestFocus();
+            }
 
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
             syncHistoryButtonsUi();

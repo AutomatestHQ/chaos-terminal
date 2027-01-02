@@ -1003,6 +1003,9 @@ final class ViewportScrollAndZoomController {
                                         && !cur.hasRequestedFullHistory()
                                         && wsClient.isAuthenticated()
                                         && !wsClient.isQuietWatchMode()) {
+                                    TerminalScrollController expandCtrl = activeScrollController();
+                                    expandCtrl.onLazyHistoryExpansionStarted();
+                                    captureCurrentAnchorIfBrowsedUp(expandCtrl);
                                     wsClient.requestFullSessionAttach(sid);
                                 }
                             }
