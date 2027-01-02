@@ -29,6 +29,7 @@ public final class TerminalHudTextSanitizer {
     public static final int FLAG_TAB_TO_SPACE = 1 << 10;
     public static final int FLAG_STRIP_EM_DASH = 1 << 11;
     public static final int FLAG_BREAK_STRING_ON_NEWLINE = 1 << 12;
+    private static final int INTERNAL_FLAG_PRESERVE_FORMAT = 1 << 30;
 
     private TerminalHudTextSanitizer() {
     }
@@ -52,6 +53,16 @@ public final class TerminalHudTextSanitizer {
                 FLAG_PRESERVE_LF | FLAG_PRESERVE_CR | FLAG_PRESERVE_TAB | FLAG_STRIP_ZWJ);
     }
 
+    /**
+     * Package-private variant that strips ANSI/VT500 escape sequences and C0/DEL/C1/surrogate
+     * controls identically to {@link #sanitize(String, int)} while keeping {@code Cf} / Unicode
+     * Tag characters intact so callers can preserve format-char word boundaries before stripping
+     * them.
+     */
+    static String sanitizePreservingFormat(String input, int flags) {
+        return sanitize(input, flags | INTERNAL_FLAG_PRESERVE_FORMAT);
+    }
+
     public static String sanitize(String input, int flags) {
         if (input == null || input.isEmpty()) {
             return "";
@@ -69,6 +80,7 @@ public final class TerminalHudTextSanitizer {
         boolean tabToSpace = (flags & FLAG_TAB_TO_SPACE) != 0;
         boolean stripEmDash = (flags & FLAG_STRIP_EM_DASH) != 0;
         boolean breakStringOnNewline = (flags & FLAG_BREAK_STRING_ON_NEWLINE) != 0;
+        boolean preserveFormat = (flags & INTERNAL_FLAG_PRESERVE_FORMAT) != 0;
 
         int len = input.length();
         StringBuilder out = new StringBuilder(len);
@@ -140,7 +152,9 @@ public final class TerminalHudTextSanitizer {
                 if (i + 1 < len && Character.isLowSurrogate(input.charAt(i + 1))) {
                     char low = input.charAt(i + 1);
                     int cp = Character.toCodePoint(c, low);
-                    if ((cp < 0xE0000 || cp > 0xE007F) && Character.getType(cp) != Character.FORMAT) {
+                    if (preserveFormat
+                            || ((cp < 0xE0000 || cp > 0xE007F)
+                                    && Character.getType(cp) != Character.FORMAT)) {
                         out.append(c).append(low);
                     }
                     i += 2;
@@ -159,7 +173,9 @@ public final class TerminalHudTextSanitizer {
                 i++;
                 continue;
             }
-            if (isUnsafeControlOrInvisible(c, stripZwj)) {
+            if (preserveFormat
+                    ? isHardControlOnly(c)
+                    : isUnsafeControlOrInvisible(c, stripZwj)) {
                 i++;
                 continue;
             }
@@ -179,6 +195,14 @@ public final class TerminalHudTextSanitizer {
             i++;
         }
         return out.toString();
+    }
+
+    private static boolean isHardControlOnly(char c) {
+        return c < 0x20
+                || c == 0x7F
+                || (c >= 0x80 && c <= 0x9F)
+                || c == '\u2028'
+                || c == '\u2029';
     }
 
     public static boolean isUnsafeControlOrInvisible(char c, boolean stripZwj) {

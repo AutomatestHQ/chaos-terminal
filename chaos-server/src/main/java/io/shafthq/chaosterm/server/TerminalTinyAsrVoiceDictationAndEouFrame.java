@@ -43,21 +43,6 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             "-v", "--v"
     );
 
-    private static final Set<String> ENV_OPTS_WITH_VALUE = Set.of(
-            "-u", "-C", "-a", "-P", "--unset", "--chdir", "--argv0"
-    );
-
-    private static final Set<String> WRAPPER_OPTS_WITH_VALUE = Set.of(
-            "-u", "--unset", "-C", "--chdir", "-a", "--arg-file", "--argv0",
-            "-n", "--adjustment", "-c", "--cpu-list", "-p", "--pid",
-            "-k", "-s", "--signal", "--kill-after",
-            "-i", "-o", "-e", "--input", "--output", "--error",
-            "-f", "--format",
-            "-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline",
-            "-I", "-L", "-E", "-d", "--delimiter", "--max-lines", "--max-args",
-            "--max-procs", "--max-chars", "--process-slot-var"
-    );
-
     private static final Set<String> SUBSHELL_LONG_OPTS_WITH_VALUE = Set.of(
             "--rcfile", "--init-file"
     );
@@ -234,7 +219,50 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
         return segments;
     }
 
+    private static boolean inspectEnvSplitPayload(
+            String splitPayload, List<String> trailingTokens, int depth) {
+        if (depth > 4) {
+            return true;
+        }
+        List<List<String>> splitSegs = splitShellSegments(splitPayload);
+        if (splitSegs.isEmpty()) {
+            List<String> combined = new ArrayList<>(1 + trailingTokens.size());
+            combined.add("env");
+            combined.addAll(trailingTokens);
+            return inspectCommandSegment(combined, depth);
+        }
+        for (int s = 0; s < splitSegs.size(); s++) {
+            List<String> seg = splitSegs.get(s);
+            if (s == 0) {
+                List<String> combined = new ArrayList<>(1 + seg.size() + trailingTokens.size());
+                combined.add("env");
+                combined.addAll(seg);
+                if (splitSegs.size() == 1) {
+                    combined.addAll(trailingTokens);
+                }
+                if (inspectCommandSegment(combined, depth)) {
+                    return true;
+                }
+            } else if (s == splitSegs.size() - 1 && !trailingTokens.isEmpty()) {
+                List<String> combined = new ArrayList<>(seg.size() + trailingTokens.size());
+                combined.addAll(seg);
+                combined.addAll(trailingTokens);
+                if (inspectCommandSegment(combined, depth)) {
+                    return true;
+                }
+            } else {
+                if (inspectCommandSegment(seg, depth)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean inspectCommandSegment(List<String> tokens, int depth) {
+        if (depth > 4) {
+            return true;
+        }
         for (String tok : tokens) {
             if (tok.contains("$(") || tok.contains("`")) {
                 if (inspectShellPayload(tok, depth + 1)) {
@@ -267,7 +295,9 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                     String joined = String.join(" ", tokens.subList(idx, n));
                     return inspectShellPayload(joined, depth + 1);
                 }
+                Set<String> argFlags = TerminalSessionHybridRagRecall.wrapperArgFlags(cmd);
                 boolean tasksetHasCpuList = false;
+                boolean tasksetAttachedCpuList = false;
                 while (idx < n && tokens.get(idx).startsWith("-")) {
                     String opt = tokens.get(idx);
                     if ("--".equals(opt)) {
@@ -276,29 +306,24 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                     }
                     if ("env".equals(cmd)) {
                         if (("-S".equals(opt) || "--split-string".equals(opt)) && idx + 1 < n) {
-                            if (inspectShellPayload(tokens.get(idx + 1), depth + 1)) {
-                                return true;
-                            }
-                            idx += 2;
-                            continue;
+                            return inspectEnvSplitPayload(
+                                    tokens.get(idx + 1), tokens.subList(idx + 2, n), depth + 1);
                         }
                         if (opt.startsWith("--split-string=")) {
-                            if (inspectShellPayload(opt.substring("--split-string=".length()), depth + 1)) {
-                                return true;
-                            }
-                            idx++;
-                            continue;
+                            return inspectEnvSplitPayload(
+                                    opt.substring("--split-string=".length()),
+                                    tokens.subList(idx + 1, n),
+                                    depth + 1);
                         }
                         if (!opt.startsWith("--")) {
                             String unwrapped = TerminalSessionHybridRagRecall.unwrapEnvSplitFlag(opt);
                             if (unwrapped != null) {
-                                String rest = idx + 1 < n
-                                        ? unwrapped + " " + String.join(" ", tokens.subList(idx + 1, n))
-                                        : unwrapped;
-                                if (inspectShellPayload(rest, depth + 1)) {
-                                    return true;
-                                }
-                                return false;
+                                return inspectEnvSplitPayload(
+                                        unwrapped, tokens.subList(idx + 1, n), depth + 1);
+                            }
+                            if (TerminalSessionHybridRagRecall.endsWithEnvSplitFlag(opt) && idx + 1 < n) {
+                                return inspectEnvSplitPayload(
+                                        tokens.get(idx + 1), tokens.subList(idx + 2, n), depth + 1);
                             }
                         }
                         if (TerminalSessionHybridRagRecall.isEnvOptionalSignalFlag(opt)) {
@@ -309,7 +334,7 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                             continue;
                         }
                         idx++;
-                        if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, ENV_OPTS_WITH_VALUE)
+                        if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, argFlags)
                                 && idx < n) {
                             idx++;
                         }
@@ -317,9 +342,12 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                     }
                     if ("taskset".equals(cmd) && TerminalSessionHybridRagRecall.isTasksetCpuListFlag(opt)) {
                         tasksetHasCpuList = true;
+                        if (TerminalSessionHybridRagRecall.isAttachedTasksetCpuListFlag(opt)) {
+                            tasksetAttachedCpuList = true;
+                        }
                     }
                     idx++;
-                    if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, WRAPPER_OPTS_WITH_VALUE)
+                    if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, argFlags)
                             && idx < n) {
                         idx++;
                     }
@@ -329,9 +357,13 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                 } else if ("chrt".equals(cmd) && idx < n
                         && TerminalSessionHybridRagRecall.isAsciiDigits(tokens.get(idx))) {
                     idx++; // Consume priority operand before wrapped command.
-                } else if ("taskset".equals(cmd) && !tasksetHasCpuList && idx < n
-                        && TerminalSessionHybridRagRecall.isHexMask(tokens.get(idx))) {
-                    idx++; // Consume hex affinity mask before wrapped command.
+                } else if ("taskset".equals(cmd) && !tasksetAttachedCpuList && idx < n) {
+                    String operand = tokens.get(idx);
+                    if (tasksetHasCpuList
+                            ? TerminalSessionHybridRagRecall.isCpuListSpec(operand)
+                            : TerminalSessionHybridRagRecall.isHexMask(operand)) {
+                        idx++; // Consume positional cpu-list or hex mask before wrapped command.
+                    }
                 }
                 continue;
             }

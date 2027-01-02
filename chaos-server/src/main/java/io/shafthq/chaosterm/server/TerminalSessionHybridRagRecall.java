@@ -61,8 +61,7 @@ public final class TerminalSessionHybridRagRecall {
             "-i", "-o", "-e", "--input", "--output", "--error");
     private static final Set<String> CHRT_ARG_FLAGS = Set.of(
             "-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline");
-    private static final Set<String> TASKSET_ARG_FLAGS = Set.of(
-            "-c", "--cpu-list", "-p", "--pid");
+    private static final Set<String> TASKSET_ARG_FLAGS = Set.of();
     private static final Set<String> TIME_ARG_FLAGS = Set.of(
             "-f", "-o", "--format", "--output");
     private static final Set<String> XARGS_ARG_FLAGS = Set.of(
@@ -444,6 +443,7 @@ public final class TerminalSessionHybridRagRecall {
             if ("taskset".equals(base)) {
                 idx++;
                 boolean hasCpuList = false;
+                boolean attachedCpuList = false;
                 while (idx < tokens.length && tokens[idx].startsWith("-")) {
                     String opt = tokens[idx++];
                     if ("--".equals(opt)) {
@@ -451,13 +451,18 @@ public final class TerminalSessionHybridRagRecall {
                     }
                     if (isTasksetCpuListFlag(opt)) {
                         hasCpuList = true;
+                        if (isAttachedTasksetCpuListFlag(opt)) {
+                            attachedCpuList = true;
+                        }
                     }
                     if (optionTakesSeparateArg(opt, TASKSET_ARG_FLAGS) && idx < tokens.length) {
                         idx++;
                     }
                 }
-                if (!hasCpuList && idx < tokens.length && isHexMask(tokens[idx])) {
-                    idx++;
+                if (!attachedCpuList && idx < tokens.length) {
+                    if (hasCpuList ? isCpuListSpec(tokens[idx]) : isHexMask(tokens[idx])) {
+                        idx++;
+                    }
                 }
                 continue;
             }
@@ -708,11 +713,58 @@ public final class TerminalSessionHybridRagRecall {
         return true;
     }
 
+    static Set<String> wrapperArgFlags(String wrapper) {
+        return switch (wrapper) {
+            case "env" -> ENV_ARG_FLAGS;
+            case "exec" -> EXEC_ARG_FLAGS;
+            case "nice" -> NICE_ARG_FLAGS;
+            case "ionice" -> IONICE_ARG_FLAGS;
+            case "stdbuf" -> STDBUF_ARG_FLAGS;
+            case "chrt" -> CHRT_ARG_FLAGS;
+            case "taskset" -> TASKSET_ARG_FLAGS;
+            case "time" -> TIME_ARG_FLAGS;
+            case "xargs" -> XARGS_ARG_FLAGS;
+            case "timeout" -> TIMEOUT_ARG_FLAGS;
+            default -> Set.of();
+        };
+    }
+
+    static boolean isCpuListSpec(String token) {
+        if (token == null || token.isEmpty()) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (first < '0' || first > '9') {
+            return false;
+        }
+        for (int i = 1; i < token.length(); i++) {
+            char c = token.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || c == ',' || c == '-' || c == ':';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean isTasksetCpuListFlag(String opt) {
         if ("--cpu-list".equals(opt) || opt.startsWith("--cpu-list=")) {
             return true;
         }
         return opt.startsWith("-") && !opt.startsWith("--") && opt.indexOf('c', 1) >= 1;
+    }
+
+    static boolean isAttachedTasksetCpuListFlag(String opt) {
+        if (opt.startsWith("--cpu-list=")) {
+            return opt.length() > "--cpu-list=".length();
+        }
+        if (opt.startsWith("-") && !opt.startsWith("--")) {
+            int cIdx = opt.indexOf('c', 1);
+            if (cIdx >= 1 && cIdx + 1 < opt.length()) {
+                return isCpuListSpec(opt.substring(cIdx + 1));
+            }
+        }
+        return false;
     }
 
     static boolean optionTakesSeparateArg(String opt, Set<String> argFlags) {
@@ -741,6 +793,22 @@ public final class TerminalSessionHybridRagRecall {
             }
         }
         return null;
+    }
+
+    static boolean endsWithEnvSplitFlag(String opt) {
+        if (!opt.startsWith("-") || opt.startsWith("--") || opt.length() < 2) {
+            return false;
+        }
+        for (int j = 1; j < opt.length(); j++) {
+            char ch = opt.charAt(j);
+            if (ENV_ARG_FLAGS.contains("-" + ch)) {
+                return false;
+            }
+            if (ch == 'S') {
+                return j == opt.length() - 1;
+            }
+        }
+        return false;
     }
 
     private static String baseCommandName(String token) {
