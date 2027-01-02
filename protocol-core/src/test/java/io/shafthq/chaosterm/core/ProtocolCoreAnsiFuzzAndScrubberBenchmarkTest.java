@@ -331,6 +331,70 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
     }
 
     @Test
+    public void scrubsUnquotedAndQuotedAuthHeaderTailsBeforePrefixedKeysAndJwtsWithExactTracking() {
+        String sk = "sk-" + "99887766";
+        String jwt = "eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc";
+        String tail = "tail_secret";
+        String[][] vectors = {
+            {"unquoted-auth-bearer-sk-slash", "Authorization: Bearer " + sk + "/" + tail, "Authorization: Bearer [KEY]"},
+            {"quoted-auth-bearer-sk-slash", "{\"Authorization\": \"Bearer " + sk + "/" + tail + "\"}", "{\"Authorization\": \"Bearer [KEY]\"}"},
+            {"unquoted-auth-bearer-plain-slash", "Authorization: Bearer abcdef12345/" + tail, "Authorization: Bearer [KEY]"},
+            {"quoted-auth-bearer-plain-slash", "{\"Authorization\": \"Bearer abcdef12345/" + tail + "\"}", "{\"Authorization\": \"Bearer [KEY]\"}"},
+            {"unquoted-auth-bearer-sk-plus", "Authorization: Bearer " + sk + "+" + tail, "Authorization: Bearer [KEY]"},
+            {"unquoted-auth-bearer-sk-dot", "Authorization: Bearer " + sk + "." + tail, "Authorization: Bearer [KEY]"},
+            {"unquoted-bare-bearer-sk-slash", "Bearer " + sk + "/" + tail, "Bearer [KEY]"},
+            {"unquoted-auth-bearer-sk-colon", "Authorization: Bearer " + sk + ":" + tail, "Authorization: Bearer [KEY]"},
+            {"unquoted-auth-bearer-sk-zwsp-slash", "Authorization: Bearer " + sk + "\u200B/" + tail, "Authorization: Bearer [KEY]"},
+            {"dcs-can-unquoted-auth-bearer-sk-slash", "\u001BPd\u0018Authorization: Bearer " + sk + "/" + tail, "\u001BPd\u0018Authorization: Bearer [KEY]"},
+            {"unquoted-x-api-key-sk-slash", "x-api-key: " + sk + "/" + tail, "x-api-key: [KEY]"},
+            {"unquoted-auth-bearer-jwt-slash", "Authorization: Bearer " + jwt + "/" + tail, "Authorization: Bearer [KEY]"},
+            {"unquoted-auth-basic-sk-colon", "Authorization: Basic " + sk + ":" + tail, "Authorization: Basic [KEY]"},
+            {"unquoted-auth-bearer-sk-eq", "Authorization: Bearer " + sk + "=" + tail, "Authorization: Bearer [KEY]"},
+            {"quoted-auth-bearer-sk-escaped-json", "{\\\"Authorization\\\": \\\"Bearer " + sk + "/" + tail + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [KEY]\\\"}"}
+        };
+        for (String[] v : vectors) {
+            String out = LinearSecretScrubber.scrubSecretsWithTags(v[1], "[JWT]", "[TOK]", "[KEY]");
+            Assertions.assertThat(out)
+                    .as(v[0])
+                    .isEqualTo(v[2])
+                    .doesNotContain(tail)
+                    .doesNotContain("99887766");
+            Assertions.assertThat(LinearSecretScrubber.scrubSecretsWithTags(out, "[JWT]", "[TOK]", "[KEY]"))
+                    .as(v[0] + " idempotent")
+                    .isEqualTo(out);
+        }
+
+        // Verify exact O(n) sourceIndexAt mapping across reordered passes (auth header + standalone JWT + standalone key)
+        String mixed = "Authorization: Bearer " + sk + "/" + tail + " | " + jwt + " | " + sk + " END";
+        LinearSecretScrubber.TrackedScrubResult tracked =
+                LinearSecretScrubber.scrubSecretsWithTagsTracked(mixed, "[JWT]", "[TOK]", "[KEY]");
+        Assertions.assertThat(tracked.text()).isEqualTo("Authorization: Bearer [KEY] | [JWT] | [TOK] END");
+        int endPos = tracked.text().indexOf("END");
+        int origEndPos = mixed.indexOf("END");
+        for (int k = 0; k < 3; k++) {
+            Assertions.assertThat(tracked.sourceIndexAt(endPos + k)).isEqualTo(origEndPos + k);
+        }
+        int keyTagPos = tracked.text().indexOf("[KEY]");
+        for (int k = 0; k < "[KEY]".length(); k++) {
+            Assertions.assertThat(tracked.sourceIndexAt(keyTagPos + k)).isEqualTo(-1);
+        }
+
+        // 100k O(n) latency gate (< 0.1s)
+        String bigInput = "x".repeat(49_950)
+                + " Authorization: Bearer " + sk + "/" + tail + " "
+                + "y".repeat(49_950);
+        LinearSecretScrubber.scrubSecretsWithTagsTracked(bigInput, "[JWT]", "[TOK]", "[KEY]"); // JIT warm-up
+        long t0 = System.nanoTime();
+        LinearSecretScrubber.TrackedScrubResult bigOut =
+                LinearSecretScrubber.scrubSecretsWithTagsTracked(bigInput, "[JWT]", "[TOK]", "[KEY]");
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        Assertions.assertThat(bigOut.text()).doesNotContain(tail).doesNotContain("99887766").contains("[KEY]");
+        Assertions.assertThat(elapsedMs)
+                .as("100k LinearSecretScrubber tracked pass must stay < 100ms (was %d ms)", elapsedMs)
+                .isLessThan(100L);
+    }
+
+    @Test
     public void verifyCaliberV21ObsidianCanvasAnsi16And256ContrastMapping() {
         int obsidianBg = AnsiTerminalBuffer.DEFAULT_BG_ARGB;
         int primaryFg = AnsiTerminalBuffer.DEFAULT_FG_ARGB;

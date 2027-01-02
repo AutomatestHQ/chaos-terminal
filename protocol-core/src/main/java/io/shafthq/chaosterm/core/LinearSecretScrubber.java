@@ -142,9 +142,9 @@ public final class LinearSecretScrubber {
         String effKey = (keyTag == null || keyTag.isEmpty()) ? DEFAULT_REDACTED_TAG : keyTag;
         String effHeader = (headerTag == null || headerTag.isEmpty()) ? DEFAULT_REDACTED_TAG : headerTag;
         TrackedScrubResult step0 = scrubPemBlocksLinear(new TrackedScrubResult(raw, null), effKey);
-        TrackedScrubResult step1 = scrubJwtsLinear(step0, effJwt);
-        TrackedScrubResult step2 = scrubPrefixedKeysLinear(step1, effKey);
-        return scrubAuthHeadersTracked(step2, effHeader);
+        TrackedScrubResult step1 = scrubAuthHeadersTracked(step0, effHeader);
+        TrackedScrubResult step2 = scrubJwtsLinear(step1, effJwt);
+        return scrubPrefixedKeysLinear(step2, effKey);
     }
 
     /**

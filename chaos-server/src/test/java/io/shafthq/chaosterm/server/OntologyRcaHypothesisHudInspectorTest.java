@@ -101,6 +101,52 @@ public class OntologyRcaHypothesisHudInspectorTest {
     }
 
     @Test
+    public void scrubsUnquotedQuotedAndEscapedJsonAuthHeaderTailsLinearly() {
+        String sk = "sk-" + "99887766";
+        String jwt = "eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc";
+        String tail = "tail_secret";
+        String[][] vectors = {
+            {"unquoted-auth-bearer-sk-slash", "Authorization: Bearer " + sk + "/" + tail, "Authorization: Bearer [REDACTED]"},
+            {"quoted-auth-bearer-sk-slash", "{\"Authorization\": \"Bearer " + sk + "/" + tail + "\"}", "{\"Authorization\": \"Bearer [REDACTED]\"}"},
+            {"unquoted-auth-bearer-plain-slash", "Authorization: Bearer abcdef12345/" + tail, "Authorization: Bearer [REDACTED]"},
+            {"quoted-auth-bearer-plain-slash", "{\"Authorization\": \"Bearer abcdef12345/" + tail + "\"}", "{\"Authorization\": \"Bearer [REDACTED]\"}"},
+            {"unquoted-auth-bearer-sk-plus", "Authorization: Bearer " + sk + "+" + tail, "Authorization: Bearer [REDACTED]"},
+            {"unquoted-auth-bearer-sk-dot", "Authorization: Bearer " + sk + "." + tail, "Authorization: Bearer [REDACTED]"},
+            {"unquoted-bare-bearer-sk-slash", "Bearer " + sk + "/" + tail, "Bearer [REDACTED]"},
+            {"unquoted-auth-bearer-sk-colon", "Authorization: Bearer " + sk + ":" + tail, "Authorization: Bearer [REDACTED]"},
+            {"unquoted-auth-bearer-sk-zwsp-slash", "Authorization: Bearer " + sk + "\u200B/" + tail, "Authorization: Bearer [REDACTED]"},
+            {"dcs-can-unquoted-auth-bearer-sk-slash", "\u001BPd\u0018Authorization: Bearer " + sk + "/" + tail, "Authorization: Bearer [REDACTED]"},
+            {"unquoted-x-api-key-sk-slash", "x-api-key: " + sk + "/" + tail, "x-api-key: [REDACTED]"},
+            {"unquoted-auth-bearer-jwt-slash", "Authorization: Bearer " + jwt + "/" + tail, "Authorization: Bearer [REDACTED]"},
+            {"unquoted-auth-basic-sk-colon", "Authorization: Basic " + sk + ":" + tail, "Authorization: Basic [REDACTED]"},
+            {"unquoted-auth-bearer-sk-eq", "Authorization: Bearer " + sk + "=" + tail, "Authorization: Bearer [REDACTED]"},
+            {"quoted-auth-bearer-sk-escaped-json", "{\\\"Authorization\\\": \\\"Bearer " + sk + "/" + tail + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"}"}
+        };
+        for (String[] v : vectors) {
+            String out = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);
+            Assertions.assertThat(out)
+                    .as(v[0])
+                    .isEqualTo(v[2])
+                    .doesNotContain(tail)
+                    .doesNotContain("99887766");
+            Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(out))
+                    .as(v[0] + " idempotent")
+                    .isEqualTo(out);
+        }
+
+        // 100k O(n) latency gate (< 0.1s)
+        String big = "a".repeat(49_950) + " Authorization: Bearer " + sk + "/" + tail + " " + "b".repeat(49_950);
+        OntologyRcaHypothesisHudInspector.scrubSecrets(big);
+        long t0 = System.nanoTime();
+        String bigOut = OntologyRcaHypothesisHudInspector.scrubSecrets(big);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        Assertions.assertThat(bigOut).doesNotContain(tail).doesNotContain("99887766").contains("[REDACTED]");
+        Assertions.assertThat(elapsedMs)
+                .as("100k OntologyRcaHypothesisHudInspector scrub must stay < 100ms (was %d ms)", elapsedMs)
+                .isLessThan(100L);
+    }
+
+    @Test
     public void roundTripsOneTapFlywheelApproveAndRejectPayloadWithEscapes() {
         FlywheelFeedbackPayload orig = new FlywheelFeedbackPayload(
                 FlywheelAction.REJECT_HYPOTHESIS,

@@ -32,9 +32,9 @@ public final class TerminalSessionHybridRagRecall {
     private static final double BM25_B = 0.75;
 
     private static final Pattern BEARER_PATTERN = Pattern.compile(
-            "(?i)\\bbearer\\s+[A-Za-z0-9._\\-+/=]{8,}");
+            "(?i)\\bbearer\\s+[A-Za-z0-9._\\-+/=:]{8,}");
     private static final Pattern BASIC_AUTH_PATTERN = Pattern.compile(
-            "(?i)(authorization(?:\\\\?[\"'])?\\s*:\\s*(?:\\\\?[\"'])?\\s*basic)\\s+[A-Za-z0-9._\\-+/=]{6,}");
+            "(?i)(authorization(?:\\\\?[\"'])?\\s*:\\s*(?:\\\\?[\"'])?\\s*basic)\\s+[A-Za-z0-9._\\-+/=:]{6,}");
 
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
@@ -168,6 +168,11 @@ public final class TerminalSessionHybridRagRecall {
             }
             if (pos >= len) {
                 break;
+            }
+            if (input.startsWith("[REDACTED]", pos)
+                    && (pos + 10 == len || isUnquotedSecretTerminator(input.charAt(pos + 10)))) {
+                i = pos + 10;
+                continue;
             }
             int replaceEnd;
             int quotedEnd = scanQuotedSecretValueEnd(input, pos);
