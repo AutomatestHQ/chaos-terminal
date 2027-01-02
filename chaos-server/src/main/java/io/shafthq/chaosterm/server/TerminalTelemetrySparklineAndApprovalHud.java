@@ -90,13 +90,14 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         if (!Double.isFinite(min) || !Double.isFinite(max)) {
             return SPARK_BLOCKS.substring(0, 1).repeat(values.length);
         }
-        double span = max - min;
+        double halfMin = min / 2.0;
+        double halfSpan = (max / 2.0) - halfMin;
         StringBuilder sb = new StringBuilder(values.length);
         for (double v : values) {
-            if (!Double.isFinite(v) || span == 0.0) {
+            if (!Double.isFinite(v) || halfSpan == 0.0) {
                 sb.append(SPARK_BLOCKS.charAt(0));
             } else {
-                double norm = (v - min) / span;
+                double norm = ((v / 2.0) - halfMin) / halfSpan;
                 int idx = (int) Math.round(norm * (SPARK_BLOCKS.length() - 1));
                 idx = Math.max(0, Math.min(SPARK_BLOCKS.length() - 1, idx));
                 sb.append(SPARK_BLOCKS.charAt(idx));
@@ -119,7 +120,7 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         int maxCols = cols <= 1 ? 1 : Math.min(MAX_COLUMNS, cols - 1);
         String clean = Objects.requireNonNullElse(line, "");
         if (clean.length() <= maxCols) {
-            return clean;
+            return stripTrailingZwjOrHighSurrogate(clean);
         }
         return safePrefix(clean, maxCols);
     }

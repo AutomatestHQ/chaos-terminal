@@ -25,6 +25,11 @@ public class TerminalAgentBeamHudTest {
       Assertions.assertThat(f.ansi().getBytes(StandardCharsets.UTF_8).length)
           .isLessThanOrEqualTo(TerminalAgentBeamHud.MAX_HUD_BYTES);
     }
+
+    // At width=24, orb color must never bleed onto the meter 'CTX' prefix.
+    Frame narrow = TerminalAgentBeamHud.renderFrame(24, 0, true, true, false, ThinkingOrb.STREAMING, 0.95, "MIT");
+    Assertions.assertThat(narrow.ansi().replaceAll("\\u001B\\[[0-9;]*m", "")).hasSize(24);
+    Assertions.assertThat(narrow.ansi()).contains("\u001B[0m\u001B[38;2;255;59;77mCTX");
   }
 
   @Test

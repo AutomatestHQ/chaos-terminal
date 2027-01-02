@@ -45,12 +45,16 @@ public class KineticStreamAndStatusHudRendererTest {
         String clamped54 = KineticStreamAndStatusHudRenderer.clampVisibleColumns("A".repeat(90), 54);
         Assertions.assertThat(clamped54).hasSize(54).endsWith("...");
 
-        String emoji = "A".repeat(19) + "\uD83D\uDE00\u200D\uD83D\uDE01" + "Z".repeat(20);
+        // 18 'A' + surrogate pair (2) + ZWJ (1) = 21 = 24 - 3 so ZWJ lands directly on the ellipsis boundary.
+        String emoji = "A".repeat(18) + "\uD83D\uDE00\u200D\uD83D\uDE01" + "Z".repeat(20);
         String cut = KineticStreamAndStatusHudRenderer.clampVisibleColumns(emoji, 24);
-        Assertions.assertThat(cut).endsWith("...");
+        Assertions.assertThat(cut).isEqualTo("A".repeat(18) + "\uD83D\uDE00...");
         String body = cut.substring(0, cut.length() - 3);
         Assertions.assertThat(body).doesNotEndWith("\u200D");
         Assertions.assertThat(Character.isHighSurrogate(body.charAt(body.length() - 1))).isFalse();
+
+        Assertions.assertThat(KineticStreamAndStatusHudRenderer.clampVisibleColumns("short\u200D", 24))
+                .isEqualTo("short");
     }
 
     @Test
@@ -60,8 +64,15 @@ public class KineticStreamAndStatusHudRendererTest {
         Assertions.assertThat(minStream)
                 .startsWith(KineticStreamAndStatusHudRenderer.DEC_2026_BEGIN)
                 .endsWith(KineticStreamAndStatusHudRenderer.DEC_2026_END);
+        String visibleMin = minStream.replaceAll("\\u001B\\[[?0-9;]*[A-Za-z]", "");
+        Assertions.assertThat(visibleMin).hasSize(KineticStreamAndStatusHudRenderer.MIN_COLUMNS);
         Assertions.assertThat(minStream.getBytes(StandardCharsets.UTF_8).length)
                 .isLessThanOrEqualTo(KineticStreamAndStatusHudRenderer.MAX_HUD_BYTES);
+
+        String maxStreamStreaming = KineticStreamAndStatusHudRenderer.renderStreamLine(
+                "X".repeat(400), true, false, Integer.MAX_VALUE);
+        String visibleMaxStreaming = maxStreamStreaming.replaceAll("\\u001B\\[[?0-9;]*[A-Za-z]", "");
+        Assertions.assertThat(visibleMaxStreaming).hasSize(KineticStreamAndStatusHudRenderer.MAX_COLUMNS);
 
         String maxStream = KineticStreamAndStatusHudRenderer.renderStreamLine(
                 "X".repeat(400), false, false, Integer.MAX_VALUE);

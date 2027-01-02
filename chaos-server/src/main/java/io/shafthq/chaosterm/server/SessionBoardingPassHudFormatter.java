@@ -182,7 +182,9 @@ public final class SessionBoardingPassHudFormatter {
     }
 
     private static String clamp(String line, int width) {
-        String prefix = line.length() <= width ? line : safePrefix(line, width);
+        String prefix = line.length() <= width
+                ? stripTrailingZwjOrHighSurrogate(line)
+                : safePrefix(line, width);
         return clampUtf8Bytes(prefix, MAX_LINE_BYTES);
     }
 

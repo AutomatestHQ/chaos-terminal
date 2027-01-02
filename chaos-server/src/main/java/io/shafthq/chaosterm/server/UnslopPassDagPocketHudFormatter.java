@@ -21,7 +21,7 @@ public final class UnslopPassDagPocketHudFormatter {
     public static final int MAX_MTLS_FRAME_BYTES = 49_152;
 
     private static final int LEGACY_BLUE_RGB = (0x005 << 12) | 0x596;
-    private static final String LEGACY_BLUE_HEX = String.format(Locale.ROOT, "#%06X", LEGACY_BLUE_RGB);
+    private static final String LEGACY_BLUE_HEX = String.format(Locale.ROOT, "%06X", LEGACY_BLUE_RGB);
     private static final Pattern STRICT_HEX = Pattern.compile("^#[0-9A-Fa-f]{6}$");
     private static final Pattern ANSI_SEQUENCE = Pattern.compile(
             "\u001B\\[[0-?]*[ -/]*[@-~]"
@@ -115,7 +115,8 @@ public final class UnslopPassDagPocketHudFormatter {
                     throw new IllegalArgumentException("diagnostic summary must not be null");
                 }
                 if (d.accentHex() != null) {
-                    rejectForbiddenTokens(d.accentHex(), "accentHex");
+                    rejectDecorativeEmoji(d.accentHex(), "accentHex");
+                    rejectLegacyBlue(d.accentHex(), "accentHex");
                     if (!STRICT_HEX.matcher(d.accentHex()).matches()) {
                         throw new IllegalArgumentException("accentHex must be strict #RRGGBB");
                     }
@@ -123,10 +124,16 @@ public final class UnslopPassDagPocketHudFormatter {
                         throw new IllegalArgumentException("forbidden legacy color in accentHex");
                     }
                 }
-                rejectForbiddenTokens(d.tipCode(), "tipCode");
-                rejectForbiddenTokens(d.summary(), "summary");
-                String tip = d.tipCode() == null ? "" : d.tipCode();
-                String summary = d.summary() == null ? "" : d.summary();
+                rejectDecorativeEmoji(d.tipCode(), "tipCode");
+                rejectDecorativeEmoji(d.summary(), "summary");
+                String rawTip = d.tipCode() == null ? "" : d.tipCode();
+                String rawSummary = d.summary() == null ? "" : d.summary();
+                String tip = sanitizeUnbrokenSoftWrap(rawTip);
+                String summary = sanitizeUnbrokenSoftWrap(rawSummary);
+                rejectLegacyBlue(rawTip, "tipCode");
+                rejectLegacyBlue(tip, "tipCode");
+                rejectLegacyBlue(rawSummary, "summary");
+                rejectLegacyBlue(summary, "summary");
                 String line = sanitizeUnbrokenSoftWrap(tip + ": " + summary);
                 String rowColor = tip.startsWith("US") ? ANSI_WARN_AMBER : ANSI_DIM;
                 sb.append(rowColor).append(line).append(ANSI_RESET).append('\n');
@@ -141,12 +148,18 @@ public final class UnslopPassDagPocketHudFormatter {
         return frame;
     }
 
-    private static void rejectForbiddenTokens(String value, String field) {
+    private static void rejectLegacyBlue(String value, String field) {
         if (value == null) {
             return;
         }
         if (value.toUpperCase(Locale.ROOT).contains(LEGACY_BLUE_HEX)) {
             throw new IllegalArgumentException("forbidden legacy color in " + field);
+        }
+    }
+
+    private static void rejectDecorativeEmoji(String value, String field) {
+        if (value == null) {
+            return;
         }
         for (int i = 0; i < value.length(); ) {
             int cp = value.codePointAt(i);

@@ -93,5 +93,17 @@ public final class TerminalUnslopHudAndChromeGuardFrameTest {
                 "Unlock the power of terminals", true, true, 1024, 31, "4.3.5", Set.of("#3C8527"));
         assertThat(r.ok()).isFalse();
         assertThat(r.reasons()).contains("hype_copy");
+
+        var ansiSplitHype = TerminalUnslopHudAndChromeGuardFrame.validateHudFrame(
+                "revo\u001B[31mlutionary", true, true, 1024, 31, "4.3.5", Set.of("#3C8527"));
+        assertThat(ansiSplitHype.ok()).isFalse();
+        assertThat(ansiSplitHype.reasons()).contains("hype_copy");
+
+        String legacyHex = String.format(Locale.ROOT, "#%06X", (0x005 << 12) | 0x596);
+        String ansiSplitBlue = legacyHex.substring(0, 3) + "\u001B[0m" + legacyHex.substring(3);
+        var splitBlue = TerminalUnslopHudAndChromeGuardFrame.validateHudFrame(
+                ansiSplitBlue, true, true, 1024, 31, "4.3.5", Set.of("#3C8527"));
+        assertThat(splitBlue.ok()).isFalse();
+        assertThat(splitBlue.reasons()).contains("legacy_blue_hex");
     }
 }

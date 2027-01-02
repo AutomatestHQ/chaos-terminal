@@ -67,12 +67,15 @@ public final class KineticStreamAndStatusHudRenderer {
     }
 
     public static String clampVisibleColumns(String plain, int columns) {
+        return clampVisibleColumnsExact(plain, clampColumns(columns));
+    }
+
+    private static String clampVisibleColumnsExact(String plain, int cap) {
         Objects.requireNonNull(plain, "plain");
-        int cap = clampColumns(columns);
         String clean = sanitizeSingleLine(plain);
         String result = clean.length() <= cap
-                ? clean
-                : safePrefix(clean, cap - 3) + "...";
+                ? stripTrailingZwjOrHighSurrogate(clean)
+                : safePrefix(clean, Math.max(0, cap - 3)) + "...";
         return clampUtf8Bytes(result, MAX_HUD_BYTES);
     }
 
@@ -81,8 +84,10 @@ public final class KineticStreamAndStatusHudRenderer {
     }
 
     public static String renderStreamLine(String chunk, boolean streaming, boolean reducedMotion, int columns) {
-        int innerCols = columns <= MIN_COLUMNS + 2 ? MIN_COLUMNS : Math.min(MAX_COLUMNS, columns - 2);
-        String clamped = clampVisibleColumns(chunk, innerCols);
+        int totalCols = clampColumns(columns);
+        int markerCols = streaming ? 2 : 0;
+        int innerCols = Math.max(4, totalCols - markerCols);
+        String clamped = clampVisibleColumnsExact(chunk, innerCols);
         String marker = streaming ? (reducedMotion ? "*" : "\u2022") : "";
         String frame = DEC_2026_BEGIN + clamped
                 + (marker.isEmpty() ? "" : " " + ANSI_GARNET + marker + ANSI_RESET)
@@ -122,7 +127,7 @@ public final class KineticStreamAndStatusHudRenderer {
             return base;
         }
         String out = base.substring(0, idx)
-                + ANSI_NAVY + ANSI_GARNET + q + ANSI_RESET
+                + ANSI_OBSIDIAN_BG + ANSI_GARNET + q + ANSI_RESET
                 + base.substring(idx + q.length());
         assertByteBudget(out);
         return out;

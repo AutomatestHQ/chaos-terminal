@@ -67,7 +67,9 @@ public final class UxAuditAndUndoTierPocketHudFormatter {
                 + " P1:" + p1Count
                 + " W:" + staleWaivers
                 + " " + axes;
-        String clamped = raw.length() <= clampedCols ? raw : safePrefix(raw, clampedCols);
+        String clamped = raw.length() <= clampedCols
+                ? stripTrailingZwjOrHighSurrogate(raw)
+                : safePrefix(raw, clampedCols);
         return clampUtf8Bytes(clamped, Math.min(MAX_HUD_BYTES, MAX_MTLS_FRAME_BYTES));
     }
 

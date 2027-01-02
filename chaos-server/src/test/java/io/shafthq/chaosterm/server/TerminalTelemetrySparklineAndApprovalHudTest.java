@@ -24,6 +24,10 @@ public class TerminalTelemetrySparklineAndApprovalHudTest {
         Assertions.assertThat(
                         TerminalTelemetrySparklineAndApprovalHud.renderSparkline(new double[] {5.0, 5.0}))
                 .isEqualTo("\u2581\u2581");
+        Assertions.assertThat(
+                        TerminalTelemetrySparklineAndApprovalHud.renderSparkline(
+                                new double[] {-Double.MAX_VALUE, 0.0, Double.MAX_VALUE}))
+                .isEqualTo("\u2581\u2585\u2588");
     }
 
     @Test
@@ -65,6 +69,8 @@ public class TerminalTelemetrySparklineAndApprovalHudTest {
         String cut = TerminalTelemetrySparklineAndApprovalHud.clampLine(emoji, 6);
         Assertions.assertThat(cut).doesNotEndWith("\u200D").isEqualTo("AB\uD83D\uDE00");
         Assertions.assertThat(Character.isHighSurrogate(cut.charAt(cut.length() - 1))).isFalse();
+        Assertions.assertThat(TerminalTelemetrySparklineAndApprovalHud.clampLine("ok\u200D", 20))
+                .isEqualTo("ok");
     }
 
     @Test

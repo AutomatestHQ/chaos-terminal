@@ -39,6 +39,8 @@ public final class TerminalCommandComboboxAndSafeAreaGovernorTest {
         List<SessionItem> withNull = Arrays.asList(items.get(0), null);
         assertThatThrownBy(() -> TerminalCommandComboboxAndSafeAreaGovernor.reduceCombobox(withNull, "b", false, 0, false))
                 .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new SessionItem("   ", "label", "group"))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -98,6 +100,10 @@ public final class TerminalCommandComboboxAndSafeAreaGovernorTest {
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?1049l")).isFalse();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?1049h")).isFalse();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?1049l")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?1047h")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?1047l")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u001B[?47h")).isFalse();
+        assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("\u009B?47l")).isFalse();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("x".repeat(16_384))).isTrue();
         assertThat(TerminalCommandComboboxAndSafeAreaGovernor.isSigwinchFreePayloadWithinCap("x".repeat(16_385))).isFalse();
     }

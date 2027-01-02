@@ -104,5 +104,8 @@ public class UxAuditAndUndoTierPocketHudFormatterTest {
         String line = UxAuditAndUndoTierPocketHudFormatter.formatHudLine(cutAtZwj, 0, 0, 0, 0, axes, false);
         Assertions.assertThat(line).doesNotEndWith("\u200D").isEqualTo(prefix + "AB\uD83D\uDE00");
         Assertions.assertThat(Character.isHighSurrogate(line.charAt(line.length() - 1))).isFalse();
+
+        String shortZwj = UxAuditAndUndoTierPocketHudFormatter.formatHudLine(64, 0, 0, 0, 0, "T+C\u200D", false);
+        Assertions.assertThat(shortZwj).isEqualTo(prefix + "T+C").doesNotEndWith("\u200D");
     }
 }

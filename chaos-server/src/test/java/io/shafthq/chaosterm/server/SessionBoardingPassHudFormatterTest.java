@@ -102,9 +102,10 @@ public class SessionBoardingPassHudFormatterTest {
 
     @Test
     public void guardsExtremeColumnsAndSurrogateZwjTruncation() {
+        // "NODE: " (6) + 15 'A' + surrogate pair (2) + ZWJ (1) = 24 so ZWJ lands directly on MIN_COLUMNS cut.
         BoardingPass emojiPass = new BoardingPass(
-                "A".repeat(16) + "\uD83D\uDE00\u200D\uD83D\uDE01" + "Z".repeat(20),
-                "PINNED",
+                "A".repeat(15) + "\uD83D\uDE00\u200D\uD83D\uDE01" + "Z".repeat(20),
+                "PINNED\u200D",
                 "origin->workspace",
                 32.0,
                 24.0,
@@ -113,11 +114,14 @@ public class SessionBoardingPassHudFormatterTest {
                 SessionBoardingPassHudFormatter.TOKEN_ALERT
         );
         String minFrame = SessionBoardingPassHudFormatter.formatDec2026Frame(emojiPass, Integer.MIN_VALUE);
-        String nodeLine = minFrame.split("\n")[1];
+        String[] lines = minFrame.split("\n");
+        String nodeLine = lines[1];
+        Assertions.assertThat(nodeLine).isEqualTo("NODE: " + "A".repeat(15) + "\uD83D\uDE00");
         Assertions.assertThat(nodeLine).doesNotEndWith("\u200D");
         Assertions.assertThat(Character.isHighSurrogate(nodeLine.charAt(nodeLine.length() - 1))).isFalse();
         Assertions.assertThat(nodeLine.length())
                 .isLessThanOrEqualTo(SessionBoardingPassHudFormatter.MIN_COLUMNS);
+        Assertions.assertThat(lines[2]).isEqualTo("SPKI: PINNED").doesNotEndWith("\u200D");
 
         String maxFrame = SessionBoardingPassHudFormatter.formatDec2026Frame(emojiPass, Integer.MAX_VALUE);
         Assertions.assertThat(maxFrame.getBytes(StandardCharsets.UTF_8).length)

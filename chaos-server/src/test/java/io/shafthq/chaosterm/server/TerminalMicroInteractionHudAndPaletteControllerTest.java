@@ -30,6 +30,13 @@ public final class TerminalMicroInteractionHudAndPaletteControllerTest {
         assertThat(ctl.visibleToasts().get(0)).isEqualTo("extra line");
 
         ctl.armUndoableSessionKill("pty-02", 3000);
+        assertThat(ctl.advanceKillTimer(2500)).isFalse();
+        assertThat(ctl.renderPocketHud(64, 90, false)).contains("|undo=1s|");
+        assertThat(ctl.advanceKillTimer(500)).isTrue();
+        assertThat(ctl.undoPendingSessionKill()).isFalse();
+        assertThat(ctl.renderPocketHud(64, 90, false)).doesNotContain("|undo=");
+
+        ctl.armUndoableSessionKill("pty-02", 3000);
         assertThat(ctl.advanceKillTimer(1500)).isFalse();
         assertThat(ctl.undoPendingSessionKill()).isTrue();
         assertThat(ctl.undoPendingSessionKill()).isFalse();
@@ -61,11 +68,12 @@ public final class TerminalMicroInteractionHudAndPaletteControllerTest {
         assertThatThrownBy(() -> TerminalMicroInteractionHudAndPaletteController.shouldTriggerLongPress(100, Double.POSITIVE_INFINITY, false))
                 .isInstanceOf(IllegalArgumentException.class);
 
+        // "ATH[+100%|cmdK|" (15) + 7 'a' + surrogate pair (2) + ZWJ (1) = 25 = 28 - 3 (exact ZWJ cut boundary).
         var ctl = new TerminalMicroInteractionHudAndPaletteController();
-        ctl.pushToast("aaaaaa\uD83D\uDE00\u200Dtail");
+        ctl.pushToast("aaaaaaa\uD83D\uDE00\u200Dtail");
         String hud = ctl.renderPocketHud(28, 100, true);
         assertThat(hud.length()).isLessThanOrEqualTo(28);
-        assertThat(hud).startsWith("ATH[+100%|cmdK").doesNotContain("\uFFFD");
+        assertThat(hud).isEqualTo("ATH[+100%|cmdK|aaaaaaa\uD83D\uDE00...").doesNotContain("\uFFFD");
         assertThat(hud.endsWith("\u200D...")).isFalse();
 
         String minHud = ctl.renderPocketHud(Integer.MIN_VALUE, -5, false);

@@ -130,7 +130,11 @@ public final class TerminalMicroInteractionHudAndPaletteController {
             return false;
         }
         pendingKillRemainingMs = Math.max(0, pendingKillRemainingMs - elapsedMs);
-        return pendingKillRemainingMs == 0;
+        if (pendingKillRemainingMs == 0) {
+            pendingKillSessionId = null;
+            return true;
+        }
+        return false;
     }
 
     public static boolean shouldArchiveDrawerRow(double swipeRatio, boolean explicitTapClose) {
@@ -159,7 +163,7 @@ public final class TerminalMicroInteractionHudAndPaletteController {
             toastTop = "idle";
         }
         String undoTag = (pendingKillSessionId != null)
-                ? "|undo=" + (pendingKillRemainingMs / 1000) + "s"
+                ? "|undo=" + ((pendingKillRemainingMs + 999) / 1000) + "s"
                 : "";
         String raw = "ATH[" + chargeGlyph + clampedPct + "%|cmdK" + undoTag + "|" + toastTop + "]";
         String clamped = clampWithEllipsis(raw, safeCols);

@@ -24,7 +24,7 @@ public final class UnslopPassDagPocketHudFormatterTest {
                 List.of(
                         new DiagnosticSummary("US02", "card nesting <= 2\nverified", "#10b981"),
                         new DiagnosticSummary(
-                                "US06",
+                                "\u001B[31mUS06",
                                 "4-stop \u001B[31m\u001B]52;c;AAA\u0007\u001BP+q544e\u001B\\\u202E\u2028OKLCH clean\u200D",
                                 "#06b6d4"))));
 
@@ -36,7 +36,7 @@ public final class UnslopPassDagPocketHudFormatterTest {
                 .contains(UnslopPassDagPocketHudFormatter.ANSI_DIM)
                 .contains("WCAG 6.80 | APCA 74.2 | MID 0.86")
                 .contains("US02: card nesting <= 2 verified")
-                .contains("US06: 4-stop OKLCH clean")
+                .contains(UnslopPassDagPocketHudFormatter.ANSI_WARN_AMBER + "US06: 4-stop OKLCH clean")
                 .doesNotContain("\u001B[2J", "\u202E", "\u2028", "544e");
         assertThat(frame.getBytes(StandardCharsets.UTF_8).length)
                 .isLessThanOrEqualTo(UnslopPassDagPocketHudFormatter.MAX_HUD_BYTES);
@@ -51,6 +51,14 @@ public final class UnslopPassDagPocketHudFormatterTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
                 0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US06", "bad " + legacyHex, "#10b981")))))
+                .isInstanceOf(IllegalArgumentException.class);
+        String bareLegacy = legacyHex.substring(1);
+        assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
+                0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US06", "bare " + bareLegacy, "#10b981")))))
+                .isInstanceOf(IllegalArgumentException.class);
+        String splitLegacy = legacyHex.substring(0, 3) + "\u001B[31m" + legacyHex.substring(3);
+        assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
+                0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US06", "bg=" + splitLegacy, "#10b981")))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> UnslopPassDagPocketHudFormatter.formatFrame(new HudFrameInput(
                 0, 7.0, 80.0, 0.9, List.of(new DiagnosticSummary("US06", "bad", "10b981")))))

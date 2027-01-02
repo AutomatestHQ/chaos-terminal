@@ -127,17 +127,19 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
             reasons.add("palette_non_caliber");
         }
 
+        String sanitized = sanitizeTerminalCopy(safeHud);
         String low = safeHud.toLowerCase(Locale.ROOT);
+        String sanitizedLow = sanitized.toLowerCase(Locale.ROOT);
         for (String h : HYPE) {
-            if (low.contains(h)) {
+            if (low.contains(h) || sanitizedLow.contains(h)) {
                 reasons.add("hype_copy");
                 break;
             }
         }
-        if (legacyBlue || low.contains(LEGACY_BLUE_HEX)) {
+        if (legacyBlue || low.contains(LEGACY_BLUE_HEX) || sanitizedLow.contains(LEGACY_BLUE_HEX)) {
             reasons.add("legacy_blue_hex");
         }
-        return new GuardResult(reasons.isEmpty(), sanitizeTerminalCopy(safeHud), reasons);
+        return new GuardResult(reasons.isEmpty(), sanitized, reasons);
     }
 
     private static String trimTrailingZwj(String text) {

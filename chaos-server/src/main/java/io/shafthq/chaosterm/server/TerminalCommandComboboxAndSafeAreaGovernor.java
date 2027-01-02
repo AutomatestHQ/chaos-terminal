@@ -27,6 +27,9 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
     public record SessionItem(String id, String label, String group) {
         public SessionItem {
             Objects.requireNonNull(id, "id");
+            if (id.isBlank()) {
+                throw new IllegalArgumentException("id must not be blank");
+            }
             Objects.requireNonNull(label, "label");
             Objects.requireNonNull(group, "group");
         }
@@ -206,7 +209,15 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
         if (frameText.contains("\u001B[?1049h")
                 || frameText.contains("\u001B[?1049l")
                 || frameText.contains("\u009B?1049h")
-                || frameText.contains("\u009B?1049l")) {
+                || frameText.contains("\u009B?1049l")
+                || frameText.contains("\u001B[?1047h")
+                || frameText.contains("\u001B[?1047l")
+                || frameText.contains("\u009B?1047h")
+                || frameText.contains("\u009B?1047l")
+                || frameText.contains("\u001B[?47h")
+                || frameText.contains("\u001B[?47l")
+                || frameText.contains("\u009B?47h")
+                || frameText.contains("\u009B?47l")) {
             return false;
         }
         int bytes = frameText.getBytes(StandardCharsets.UTF_8).length;

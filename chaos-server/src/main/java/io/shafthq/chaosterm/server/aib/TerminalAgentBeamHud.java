@@ -84,16 +84,17 @@ public final class TerminalAgentBeamHud {
         : (orb == ThinkingOrb.APPROVAL || canary ? MANDATE_RED : MANDATE_BLUE);
     String badge = "[" + orb.glyph + " " + orb.name() + "] ";
     String meter = String.format(Locale.ROOT, "CTX %3d%%%s", Math.round(r * 100.0), canary ? "!" : " ");
+    int maxBadge = Math.max(0, inner - meter.length());
     int fill = Math.max(0, inner - badge.length() - meter.length());
     StringBuilder p = new StringBuilder(badge).append("-".repeat(fill));
     if (p.length() + meter.length() > inner) {
-      p.setLength(Math.max(0, inner - meter.length()));
+      p.setLength(maxBadge);
     }
     p.append(meter);
     while (p.length() < inner) {
       p.append(' ');
     }
-    int split = Math.min(badge.length(), inner);
+    int split = Math.min(badge.length(), maxBadge);
     String line = fg(bHex) + "|" + RST + fg(orb.hex) + p.substring(0, split) + RST
         + fg(mHex) + p.substring(split) + RST + fg(bHex) + "|" + RST;
     int byteLen = line.getBytes(StandardCharsets.UTF_8).length;
