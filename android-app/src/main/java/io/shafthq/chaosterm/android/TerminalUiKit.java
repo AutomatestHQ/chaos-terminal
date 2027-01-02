@@ -1884,11 +1884,15 @@ final class TerminalUiKit {
         private ViewportScrollAndZoomController boundViewportController;
         private boolean partialReplayActiveDesired = false;
         private boolean partialBannerDismissed = false;
+        private String activePartialBannerSessionId = null;
+        private long activePartialBannerReplayGen = -1L;
+        private final java.util.Map<String, Long> dismissedPartialBannerGenBySession =
+                new java.util.HashMap<>();
         private final Runnable autoDismissPartialBannerRunnable =
                 () -> {
-                    partialBannerDismissed = true;
-                    partialReplayActiveDesired = false;
+                    markActivePartialBannerDismissed();
                     if (boundViewportController != null) {
+                        boundViewportController.suppressNextHeaderHeightResizeForZeroSigwinchPill();
                         boundViewportController.setPartialReplayInlineIndicator(false);
                     }
                     if (partialReplayBannerView != null) {
@@ -1925,13 +1929,43 @@ final class TerminalUiKit {
             return foregroundAlertTargetSessionId;
         }
 
+        private void markActivePartialBannerDismissed() {
+            this.partialBannerDismissed = true;
+            this.partialReplayActiveDesired = false;
+            if (activePartialBannerSessionId != null && !activePartialBannerSessionId.isEmpty()) {
+                dismissedPartialBannerGenBySession.put(
+                        activePartialBannerSessionId, activePartialBannerReplayGen);
+            }
+        }
+
         boolean isPartialBannerDismissed() {
             return partialBannerDismissed;
         }
 
+        boolean isPartialBannerDismissedForSession(String sessionId, long replayGeneration) {
+            this.activePartialBannerSessionId = sessionId;
+            this.activePartialBannerReplayGen = replayGeneration;
+            if (sessionId == null || sessionId.isEmpty()) {
+                return partialBannerDismissed;
+            }
+            Long dismissedGen = dismissedPartialBannerGenBySession.get(sessionId);
+            boolean dismissed = dismissedGen != null && dismissedGen.longValue() == replayGeneration;
+            this.partialBannerDismissed = dismissed;
+            return dismissed;
+        }
+
         void resetPartialBannerDismissed() {
+            resetPartialBannerDismissedForSession(activePartialBannerSessionId);
+        }
+
+        void resetPartialBannerDismissedForSession(String sessionId) {
             this.partialBannerDismissed = false;
             this.partialReplayActiveDesired = false;
+            if (sessionId != null && !sessionId.isEmpty()) {
+                dismissedPartialBannerGenBySession.remove(sessionId);
+                this.activePartialBannerSessionId = sessionId;
+                this.activePartialBannerReplayGen = -1L;
+            }
             if (boundViewportController != null) {
                 boundViewportController.setPartialReplayInlineIndicator(false);
             }
@@ -1958,6 +1992,9 @@ final class TerminalUiKit {
             int desiredBannerVis =
                     (effectiveShow && !inlineInUltrawide) ? View.VISIBLE : View.GONE;
             if (partialReplayBannerView.getVisibility() != desiredBannerVis) {
+                if (boundViewportController != null) {
+                    boundViewportController.suppressNextHeaderHeightResizeForZeroSigwinchPill();
+                }
                 partialReplayBannerView.setVisibility(desiredBannerVis);
             }
             syncHeaderSlotVisibility();
@@ -2009,6 +2046,7 @@ final class TerminalUiKit {
             if (partialReplayBannerView != null) {
                 partialReplayBannerView.removeCallbacks(autoDismissPartialBannerRunnable);
             }
+            dismissedPartialBannerGenBySession.clear();
         }
 
         FrameLayout buildAuthenticatedWorkspace(
@@ -2476,9 +2514,9 @@ final class TerminalUiKit {
             partialReplayDismissBtn.setContentDescription("Dismiss partial scrollback banner");
             partialReplayDismissBtn.setOnClickListener(
                     v -> {
-                        partialBannerDismissed = true;
-                        partialReplayActiveDesired = false;
+                        markActivePartialBannerDismissed();
                         if (boundViewportController != null) {
+                            boundViewportController.suppressNextHeaderHeightResizeForZeroSigwinchPill();
                             boundViewportController.setPartialReplayInlineIndicator(false);
                         }
                         if (topHudHeaderSlot != null) {

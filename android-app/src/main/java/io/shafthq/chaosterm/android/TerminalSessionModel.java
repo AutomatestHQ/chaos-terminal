@@ -95,6 +95,7 @@ public final class TerminalSessionModel {
     private boolean preResetForNextReplayStream = false;
     private boolean needsSnapshotResyncOnResume = false;
     private final AtomicBoolean cacheInvalidationPending = new AtomicBoolean(false);
+    private final AtomicBoolean pendingPausedReplayCommit = new AtomicBoolean(false);
     private volatile List<AnsiTerminalBuffer.StyledLine> frozenPreReplayLines = null;
     private final TerminalScrollController scrollController = new TerminalScrollController();
     private long lastObservedCommittedLines = -1L;
@@ -495,6 +496,7 @@ public final class TerminalSessionModel {
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
         this.frozenPreReplayLines = null;
+        this.pendingPausedReplayCommit.set(false);
         clearRedrawFreezeLocked();
     }
 
@@ -705,8 +707,30 @@ public final class TerminalSessionModel {
         return pendingExplicitAttachReset;
     }
 
+    private static final String AUTHORITATIVE_SNAPSHOT_HEADER_PREFIX =
+            "\033\\\033[0m\033[?2026l\033[?6l\033[r";
+    private static final byte[] AUTHORITATIVE_SNAPSHOT_HEADER_BYTES =
+            AUTHORITATIVE_SNAPSHOT_HEADER_PREFIX.getBytes(StandardCharsets.US_ASCII);
+
+    private static boolean startsWithAuthoritativeSnapshotHeader(byte[] raw, String ansiText) {
+        if (raw != null && raw.length >= AUTHORITATIVE_SNAPSHOT_HEADER_BYTES.length) {
+            for (int i = 0; i < AUTHORITATIVE_SNAPSHOT_HEADER_BYTES.length; i++) {
+                if (raw[i] != AUTHORITATIVE_SNAPSHOT_HEADER_BYTES[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return ansiText != null && ansiText.startsWith(AUTHORITATIVE_SNAPSHOT_HEADER_PREFIX);
+    }
+
     public synchronized boolean beginOrContinueReplay(
             long generation, int cols, int rows, boolean partial) {
+        return beginOrContinueReplay(generation, cols, rows, partial, false);
+    }
+
+    public synchronized boolean beginOrContinueReplay(
+            long generation, int cols, int rows, boolean partial, boolean forceFreshReset) {
         if (cols > 0) {
             this.serverCols = ViewportMetricsCalculator.clampCols(cols);
         }
@@ -715,7 +739,7 @@ public final class TerminalSessionModel {
         }
         boolean genChanged = (generation > 0L && this.lastReplayGeneration != generation);
         boolean needsFreshReset =
-                this.pendingExplicitAttachReset || !this.activeReplayStreamOpen;
+                forceFreshReset || this.pendingExplicitAttachReset || !this.activeReplayStreamOpen;
         if (genChanged) {
             this.lastReplayGeneration = generation;
             this.fullHistoryRequested = false;
@@ -735,6 +759,7 @@ public final class TerminalSessionModel {
             this.pendingExplicitAttachReset = false;
             this.explicitAttachArmedNanos = 0L;
             this.partialReplay = partial;
+            this.pendingPausedReplayCommit.set(false);
             clearRawTail();
             this.buffer.resetForReplay(this.serverCols, this.serverRows);
             this.lastObservedCommittedLines = -1L;
@@ -745,6 +770,14 @@ public final class TerminalSessionModel {
             this.partialReplay = true;
         }
         return false;
+    }
+
+    public boolean hasPendingPausedReplayCommit() {
+        return pendingPausedReplayCommit.get();
+    }
+
+    public void clearPendingPausedReplayCommit() {
+        pendingPausedReplayCommit.set(false);
     }
 
     public synchronized boolean finishReplay(long generation, boolean partial) {
@@ -767,7 +800,10 @@ public final class TerminalSessionModel {
             this.lastReplayGeneration = generation;
         }
         this.partialReplay = wasReplaying ? partial : (this.partialReplay || partial);
-        if (wasReplaying) this.needsSnapshotResyncOnResume = false;
+        if (wasReplaying) {
+            this.needsSnapshotResyncOnResume = false;
+            this.pendingPausedReplayCommit.set(true);
+        }
         this.lastObservedCommittedLines = this.buffer.committedPrimaryLinesCounter();
         return wasReplaying;
     }
@@ -977,7 +1013,15 @@ public final class TerminalSessionModel {
                 (effectiveRaw != null && effectiveRaw.length > 0)
                         || (ansiText != null && !ansiText.isEmpty());
         if (isReplay && (!replayComplete || hasPayload || isPendingExplicitAttachReset())) {
-            beginOrContinueReplay(gen, this.serverCols, this.serverRows, partialReplayFlag);
+            boolean interruptingAuthoritativeSnapshot =
+                    partialReplayFlag
+                            && startsWithAuthoritativeSnapshotHeader(effectiveRaw, ansiText);
+            beginOrContinueReplay(
+                    gen,
+                    this.serverCols,
+                    this.serverRows,
+                    partialReplayFlag,
+                    interruptingAuthoritativeSnapshot);
         } else if (!isReplay && !isPendingExplicitAttachReset()) {
             synchronized (this) {
                 if (this.preResetForNextReplayStream && startOffset != null && startOffset >= 0L && this.outputWatermark >= 0L && startOffset > this.outputWatermark) this.needsSnapshotResyncOnResume = true;

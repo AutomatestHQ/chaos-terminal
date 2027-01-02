@@ -2306,7 +2306,7 @@ if (w) bumpRevision();return w;
 private static final byte[] HIST_CLEAR_SCREEN_HOME="\033[H\033[0J".getBytes(StandardCharsets.US_ASCII);
 public synchronized byte[] exportAuthoritativeAnsiSnapshot(int maxBytes) {
 if (maxBytes<=0) return new byte[0];
-byte[] hdr=("\033\\\033[0m\033[?2026l\033[?6l\033[r"+(inAltScreen ? "\033[?1049h" : "\033[?1049l")+"\033[2J\033[H").getBytes(StandardCharsets.UTF_8);
+byte[] hdr=("\033\\\033[0m\033[?2026l\033[?6l\033[r"+(inAltScreen ? "\033[?1049h\033[2J\033[H" : "\033[?1049l\033[3J\033[2J\033[H")).getBytes(StandardCharsets.UTF_8);
 int top=clampRange(scrollTop,0,Math.max(0,rows-1)),bot=clampRange(scrollBottom,top,Math.max(0,rows-1));
 int cr=clampRange(cursorRow,0,Math.max(0,rows-1)),cc=clampRange(cursorCol,0,Math.max(0,cols-1));
 StringBuilder tr=new StringBuilder(64).append("\033[0m");

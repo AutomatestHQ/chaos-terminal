@@ -1367,9 +1367,11 @@ public final class AndroidClientWireCompatibilityTest {
                     }
                     Assertions.assertThat(armedPong).isTrue();
 
-                    // Resume drain: first frame for p12Sid MUST be closing SESSION_REPLAY_COMPLETE before replacement snapshot chunk 0.
+                    // Resume drain: CT-REPLAY-SYNC-E2 (#450) - must NOT emit a premature SESSION_REPLAY_COMPLETE
+                    // before replacement snapshot chunk 0; instead replacement snapshot chunk 0 starts with the
+                    // authoritative header and a single authoritative SESSION_REPLAY_COMPLETE closes the stream.
                     server.setPauseOutputWriterForTesting(false);
-                    boolean sawClosingCompleteBeforeSnapshot = false;
+                    boolean sawPrematureCompleteBeforeSnapshot = false;
                     boolean sawReplacementHeader = false;
                     boolean sawReplacementComplete = false;
                     long repDl = System.currentTimeMillis() + 5000L;
@@ -1384,12 +1386,11 @@ public final class AndroidClientWireCompatibilityTest {
                             if (WsEnvelope.TYPE_SESSION_REPLAY_COMPLETE.equals(ev.type())
                                     || Boolean.TRUE.equals(ev.replayComplete())) {
                                 if (!sawReplacementHeader) {
-                                    sawClosingCompleteBeforeSnapshot = true;
+                                    sawPrematureCompleteBeforeSnapshot = true;
                                 } else {
                                     sawReplacementComplete = true;
                                 }
                             } else if (WsEnvelope.TYPE_SESSION_OUTPUT.equals(ev.type()) && Boolean.TRUE.equals(ev.isReplay())) {
-                                Assertions.assertThat(sawClosingCompleteBeforeSnapshot).as("%s", "P1-2: Replacement snapshot chunk arrived without closing interrupted replay stream first").isTrue();
                                 if (!sawReplacementHeader) {
                                     String txt = new String(ev.decodeDataBytes(), StandardCharsets.UTF_8);
                                     Assertions.assertThat(txt.startsWith(expectedHdr)).as("%s", "Replacement snapshot chunk 0 missing authoritative header").isTrue();
@@ -1398,7 +1399,10 @@ public final class AndroidClientWireCompatibilityTest {
                             }
                         }
                     }
-                    Assertions.assertThat(sawClosingCompleteBeforeSnapshot && sawReplacementHeader && sawReplacementComplete).isTrue();
+                    Assertions.assertThat(sawPrematureCompleteBeforeSnapshot)
+                            .as("%s", "CT-REPLAY-SYNC-E2 (#450): Must not emit premature SESSION_REPLAY_COMPLETE before replacement snapshot")
+                            .isFalse();
+                    Assertions.assertThat(sawReplacementHeader && sawReplacementComplete).isTrue();
 
                     // 3) P2-1: WATCH_MODE_SET toggle immediately after forceRedraw must NOT clear lastAuthHealNs cooldown.
                     writeMaskedText(out, e2ee.sealUtf8Frame(WsEnvelopeCodec.encode(

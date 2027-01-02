@@ -313,6 +313,19 @@ public final class TerminalScrollController {
         return ScrollAction.RESTORE_ANCHOR;
     }
 
+    public void onDeferredOutputWhilePaused(int netAddedLines) {
+        if (!this.inAltScreen
+                && this.mode == Mode.USER_BROWSED_UP
+                && netAddedLines > 0) {
+            this.unreadLines = Math.min(MAX_UNREAD_LINES, this.unreadLines + netAddedLines);
+        }
+    }
+
+    public void onLazyHistoryExpansionStarted() {
+        this.pendingPostReplayPin = false;
+        this.pendingOneShotPromptPin = false;
+    }
+
     public ScrollAction onViewportHeightOrFontChanged() {
         if (this.mode == Mode.FOLLOWING_TAIL) {
             return ScrollAction.PIN_EXACT_BOTTOM;
