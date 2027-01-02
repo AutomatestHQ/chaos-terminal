@@ -147,16 +147,92 @@ public class OntologyRcaHypothesisHudInspectorTest {
                 .isEqualTo("{\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\",\\\"ok\\\":true}")
                 .doesNotContain("99887766");
 
-        // 100k O(n) latency gate (< 0.1s)
+        // #446 regressions: schemeless & custom-scheme Authorization headers across both OntologyRcaHypothesisHudInspector and OcrReviewDigestFrameExporter
+        String[][] issue446Vectors = {
+            {"raw-sk-slash", "Authorization: " + sk + "/" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-plus", "Authorization: " + sk + "+" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-dot", "Authorization: " + sk + "." + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-colon", "Authorization: " + sk + ":" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-eq", "Authorization: " + sk + "=" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-slash-ok", "Authorization: " + sk + "/" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"},
+            {"raw-sk-slash-kv", "Authorization: " + sk + "/" + tail + " status=200 user=alice", "Authorization: [REDACTED] status=200 user=alice", "Authorization: [REDACTED_SECRET] status=200 user=alice"},
+            {"custom-dpop-sk-slash", "Authorization: DPoP " + sk + "/" + tail, "Authorization: DPoP [REDACTED]", "Authorization: DPoP [REDACTED_SECRET]"},
+            {"raw-jwt-slash", "Authorization: " + jwt + "/" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"raw-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
+            {"cookie-idempotent", "Cookie: session=sessVal999", "Cookie: [REDACTED]", "Cookie: [REDACTED_SECRET]"},
+            {"digest-idempotent", "Authorization: Digest username=\"alice\", response=\"deadbeef\"", "Authorization: Digest [REDACTED]", "Authorization: Digest [REDACTED_SECRET]"},
+            // R1 P1-1 & P1-2 + bare Bearer guard + Cookie/Digest/email-idempotence regressions across HUD & OCR
+            {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"Bearer [REDACTED]\\\"}" , "{\\\"msg\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"} ,
+            {"bare-bearer-xapikey-guard", "Bearer X-API-Key: mysecret99887766", "Bearer X-API-Key: [REDACTED]", "Bearer X-API-Key: [REDACTED_SECRET]"},
+            {"bare-bearer-setcookie-guard", "Bearer Set-Cookie: sid=mysecret99887766", "Bearer Set-Cookie: [REDACTED]", "Bearer Set-Cookie: [REDACTED_SECRET]"},
+            {"bare-bearer-auth-guard", "Bearer Authorization: mysecret99887766", "Bearer Authorization: [REDACTED]", "Bearer Authorization: [REDACTED_SECRET]"},
+            {"cookie-quoted-params", "Cookie: a=\"1\"; b=\"2\"", "Cookie: [REDACTED]", "Cookie: [REDACTED_SECRET]"},
+            {"curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"json-header-cookie", "{\"header\": \"Cookie: sid=abc12345\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [REDACTED]\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [REDACTED_SECRET]\", \"next\": \"safe\"}"},
+            {"curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED]\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"hud-cookie-lit-nl-email", "Cookie: \\nalice@example.com", "Cookie: \\n[EMAIL_REDACTED]", "Cookie: \\nalice@example.com"},
+            {"hud-set-cookie-lit-tab-email", "Set-Cookie: sid=abc\\talice@example.com", "Set-Cookie: [REDACTED]\\t[EMAIL_REDACTED]", "Set-Cookie: [REDACTED_SECRET]\\talice@example.com"},
+            {"raw-compound-slash-ok", "Authorization: abc12345/" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"},
+            {"raw-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"}
+        };
+        for (String[] v : issue446Vectors) {
+            String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);
+            Assertions.assertThat(hudOut)
+                    .as("HUD " + v[0])
+                    .isEqualTo(v[2])
+                    .doesNotContain(tail)
+                    .doesNotContain("99887766")
+                    .doesNotContain("plainsecret123")
+                    .doesNotContain("]]");
+            Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(hudOut))
+                    .as("HUD " + v[0] + " idempotent")
+                    .isEqualTo(hudOut);
+
+            String ocrOut = OcrReviewDigestFrameExporter.scrubSecrets(v[1]);
+            Assertions.assertThat(ocrOut)
+                    .as("OCR " + v[0])
+                    .isEqualTo(v[3])
+                    .doesNotContain(tail)
+                    .doesNotContain("99887766")
+                    .doesNotContain("plainsecret123")
+                    .doesNotContain("]]");
+            Assertions.assertThat(OcrReviewDigestFrameExporter.scrubSecrets(ocrOut))
+                    .as("OCR " + v[0] + " idempotent")
+                    .isEqualTo(ocrOut);
+        }
+
+        // 40k & 100k O(n) latency gates (< 50ms)
         String big = "a".repeat(49_950) + " Authorization: Bearer " + sk + "/" + tail + " " + "b".repeat(49_950);
+        String ws40k = "authorization:" + " ".repeat(40_000) + "X";
+        String ws100k = "authorization:" + " ".repeat(100_000) + "X";
         OntologyRcaHypothesisHudInspector.scrubSecrets(big);
+        OntologyRcaHypothesisHudInspector.scrubSecrets(ws40k);
+        OntologyRcaHypothesisHudInspector.scrubSecrets(ws100k);
         long t0 = System.nanoTime();
         String bigOut = OntologyRcaHypothesisHudInspector.scrubSecrets(big);
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
         Assertions.assertThat(bigOut).doesNotContain(tail).doesNotContain("99887766").contains("[REDACTED]");
         Assertions.assertThat(elapsedMs)
-                .as("100k OntologyRcaHypothesisHudInspector scrub must stay < 100ms (was %d ms)", elapsedMs)
-                .isLessThan(100L);
+                .as("100k OntologyRcaHypothesisHudInspector scrub must stay < 50ms (was %d ms)", elapsedMs)
+                .isLessThan(50L);
+
+        long t40 = System.nanoTime();
+        String ws40Out = OntologyRcaHypothesisHudInspector.scrubSecrets(ws40k);
+        long ms40 = (System.nanoTime() - t40) / 1_000_000L;
+        Assertions.assertThat(ws40Out).endsWith("[REDACTED]");
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(ws40Out)).isEqualTo(ws40Out);
+        Assertions.assertThat(ms40)
+                .as("40k authorization whitespace payload must stay < 50ms (was %d ms)", ms40)
+                .isLessThan(50L);
+
+        long t100 = System.nanoTime();
+        String ws100Out = OntologyRcaHypothesisHudInspector.scrubSecrets(ws100k);
+        long ms100 = (System.nanoTime() - t100) / 1_000_000L;
+        Assertions.assertThat(ws100Out).endsWith("[REDACTED]");
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(ws100Out)).isEqualTo(ws100Out);
+        Assertions.assertThat(ms100)
+                .as("100k authorization whitespace payload must stay < 50ms (was %d ms)", ms100)
+                .isLessThan(50L);
     }
 
     @Test

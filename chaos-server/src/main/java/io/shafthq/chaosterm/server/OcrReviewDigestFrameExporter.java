@@ -1,5 +1,6 @@
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.LinearSecretScrubber;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -60,9 +61,14 @@ public final class OcrReviewDigestFrameExporter {
         }
     }
 
-    /** Linear O(n) scrubber reusing Wave B shared ANSI-stripping secret redactor. */
+    /** Linear O(n) scrubber routing ANSI-sanitized input directly through {@link LinearSecretScrubber}. */
     public static String scrubSecrets(String raw) {
-        return OntologyRcaHypothesisHudInspector.scrubSecretsShared(raw, REDACTED_TAG, false);
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String sanitized = TerminalHudTextSanitizer.sanitizeSecurityText(raw);
+        return LinearSecretScrubber.scrubSecretsWithTags(
+                sanitized, REDACTED_TAG, REDACTED_TAG, REDACTED_TAG, 4, true);
     }
 
     public static String truncateUtf8CodepointSafe(String input, int maxBytes) {

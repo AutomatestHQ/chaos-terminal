@@ -370,11 +370,45 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"raw-auth-sk-slash-kv", "Authorization: " + sk + "/" + tail + " status=200 user=alice", "Authorization: [KEY] status=200 user=alice"},
             {"raw-auth-sk-ok", "Authorization: " + sk + " ok", "Authorization: [KEY] ok"},
             {"raw-auth-ghp-plus-ok", "Authorization: ghp_" + "12345678+" + tail + " ok", "Authorization: [KEY] ok"},
-            {"raw-auth-unsigned-jwt-ok", "Authorization: eyJ" + "12345678.abcdefgh. ok", "Authorization: [KEY] ok"}
+            {"raw-auth-unsigned-jwt-ok", "Authorization: eyJ" + "12345678.abcdefgh. ok", "Authorization: [KEY] ok"},
+            {"custom-dpop-sk-slash", "Authorization: DPoP " + sk + "/" + tail, "Authorization: DPoP [KEY]"},
+            {"raw-plainsecret", "Authorization: plainsecret123", "Authorization: [KEY]"},
+            {"cookie-idempotent", "Cookie: session=sessVal999", "Cookie: [KEY]"},
+            {"bracketed-cookie-idempotent", "[Cookie: session=sessVal999]", "[Cookie: [KEY]]"},
+            {"set-cookie-idempotent", "Set-Cookie: sid=tok999; HttpOnly", "Set-Cookie: [KEY]"},
+            {"digest-idempotent", "Authorization: Digest username=\"alice\", response=\"deadbeef\"", "Authorization: Digest [KEY]"},
+            {"esc-json-unquoted-bearer", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY]\\\"}"} ,
+            // R1 P1-1: escaped-JSON bare Bearer tails + backslash parity
+            {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY]\\\"}"} ,
+            {"unquoted-bare-bearer-mid-esc-json", "{\\\"msg\\\": \\\"x Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"x Bearer [KEY]\\\"}"} ,
+            {"unquoted-bare-bearer-even-bs", "{\"msg\": \"x Bearer " + sk + "\\\\\", \"ok\": true}", "{\"msg\": \"x Bearer [KEY]\", \"ok\": true}"},
+            // Bare Bearer followed by header keyword must not swallow header name and leak credential
+            {"bare-bearer-xapikey-guard", "Bearer X-API-Key: mysecret99887766", "Bearer X-API-Key: [KEY]"},
+            {"bare-bearer-setcookie-guard", "Bearer Set-Cookie: sid=mysecret99887766", "Bearer Set-Cookie: [KEY]"},
+            // Cookie / Digest balanced quoted params and quoted header boundaries
+            {"cookie-quoted-params", "Cookie: a=\"1\"; b=\"2\"", "Cookie: [KEY]"},
+            {"curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [KEY]\" https://api.example.com/v1"},
+            {"json-header-cookie", "{\"header\": \"Cookie: sid=abc12345\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [KEY]\", \"next\": \"safe\"}"},
+            {"curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [KEY]\" https://api.example.com/v1"},
+            {"cookie-email-redacted-tag", "Cookie: [EMAIL_REDACTED]", "Cookie: [KEY]"},
+            // R1 P1-2: short prefixed keys and / / + compound tokens in schemeless Authorization
+            {"raw-auth-short-sk-slash-ok", "Authorization: sk-" + "abcd/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-sk-ok", "Authorization: sk-" + "abcd ok", "Authorization: [KEY] ok"},
+            {"raw-auth-7char-sk-slash-ok", "Authorization: sk-" + "1234567/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-ghp-slash-ok", "Authorization: ghp_" + "abcd/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-akia-slash-ok", "Authorization: AK" + "IA1234/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-compound-slash-ok", "Authorization: abc12345/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [KEY] ok"},
+            // R1 P2-1: distinct keyTag vs headerTag with PEM inside Cookie / Digest (zero ]] doubling)
+            {"cookie-pem-distinct-tags", "Cookie: -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Cookie: [KEY]"},
+            {"digest-pem-distinct-tags", "Authorization: Digest -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Authorization: Digest [KEY]"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
             Assertions.assertThat(out).as(c[0]).isEqualTo(c[2]).doesNotContain(tail);
+            Assertions.assertThat(LinearSecretScrubber.scrubSecretsWithTags(out, "[JWT]", "[TOK]", "[KEY]"))
+                    .as(c[0] + " 2nd-pass idempotent (zero [KEY]] doubling)")
+                    .isEqualTo(out);
         }
 
         // Verify exact O(n) sourceIndexAt mapping across reordered passes (auth header + standalone JWT + standalone key)
@@ -392,19 +426,43 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             Assertions.assertThat(tracked.sourceIndexAt(keyTagPos + k)).isEqualTo(-1);
         }
 
-        // 100k O(n) latency gate (< 0.1s)
+        // 40k & 100k O(n) latency gates (< 50ms) including adversarial whitespace Authorization payload
         String bigInput = "x".repeat(49_950)
                 + " Authorization: Bearer " + sk + "/" + tail + " "
                 + "y".repeat(49_950);
+        String ws40k = "authorization:" + " ".repeat(40_000) + "X";
+        String ws100k = "authorization:" + " ".repeat(100_000) + "X";
         LinearSecretScrubber.scrubSecretsWithTagsTracked(bigInput, "[JWT]", "[TOK]", "[KEY]"); // JIT warm-up
+        LinearSecretScrubber.scrubSecretsWithTags(ws40k, "[JWT]", "[TOK]", "[KEY]");
+        LinearSecretScrubber.scrubSecretsWithTags(ws100k, "[JWT]", "[TOK]", "[KEY]");
         long t0 = System.nanoTime();
         LinearSecretScrubber.TrackedScrubResult bigOut =
                 LinearSecretScrubber.scrubSecretsWithTagsTracked(bigInput, "[JWT]", "[TOK]", "[KEY]");
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
         Assertions.assertThat(bigOut.text()).doesNotContain(tail).doesNotContain("99887766").contains("[KEY]");
         Assertions.assertThat(elapsedMs)
-                .as("100k LinearSecretScrubber tracked pass must stay < 100ms (was %d ms)", elapsedMs)
-                .isLessThan(100L);
+                .as("100k LinearSecretScrubber tracked pass must stay < 50ms (was %d ms)", elapsedMs)
+                .isLessThan(50L);
+
+        long t40 = System.nanoTime();
+        String ws40Out = LinearSecretScrubber.scrubSecretsWithTags(ws40k, "[JWT]", "[TOK]", "[KEY]");
+        long ms40 = (System.nanoTime() - t40) / 1_000_000L;
+        Assertions.assertThat(ws40Out).endsWith("[KEY]").doesNotEndWith("X");
+        Assertions.assertThat(LinearSecretScrubber.scrubSecretsWithTags(ws40Out, "[JWT]", "[TOK]", "[KEY]"))
+                .isEqualTo(ws40Out);
+        Assertions.assertThat(ms40)
+                .as("40k authorization whitespace payload must stay < 50ms (was %d ms)", ms40)
+                .isLessThan(50L);
+
+        long t100 = System.nanoTime();
+        String ws100Out = LinearSecretScrubber.scrubSecretsWithTags(ws100k, "[JWT]", "[TOK]", "[KEY]");
+        long ms100 = (System.nanoTime() - t100) / 1_000_000L;
+        Assertions.assertThat(ws100Out).endsWith("[KEY]").doesNotEndWith("X");
+        Assertions.assertThat(LinearSecretScrubber.scrubSecretsWithTags(ws100Out, "[JWT]", "[TOK]", "[KEY]"))
+                .isEqualTo(ws100Out);
+        Assertions.assertThat(ms100)
+                .as("100k authorization whitespace payload must stay < 50ms (was %d ms)", ms100)
+                .isLessThan(50L);
     }
 
     @Test

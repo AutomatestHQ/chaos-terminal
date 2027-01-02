@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 package io.shafthq.chaosterm.server;
 
+import io.shafthq.chaosterm.core.LinearSecretScrubber;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -30,11 +31,6 @@ public final class TerminalSessionHybridRagRecall {
 
     private static final double BM25_K1 = 1.5;
     private static final double BM25_B = 0.75;
-
-    private static final Pattern BEARER_PATTERN = Pattern.compile(
-            "(?i)\\bbearer\\s+[A-Za-z0-9._\\-+/=:]{8,}");
-    private static final Pattern BASIC_AUTH_PATTERN = Pattern.compile(
-            "(?i)(authorization(?:\\\\?[\"'])?\\s*:\\s*(?:\\\\?[\"'])?\\s*basic)\\s+[A-Za-z0-9._\\-+/=:]{6,}");
 
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
@@ -129,9 +125,14 @@ public final class TerminalSessionHybridRagRecall {
             return "";
         }
         String sanitized = TerminalHudTextSanitizer.sanitizeSecurityText(text);
-        String withoutBearer = BEARER_PATTERN.matcher(sanitized).replaceAll("Bearer [REDACTED]");
-        String withoutBasic = BASIC_AUTH_PATTERN.matcher(withoutBearer).replaceAll("$1 [REDACTED]");
-        return redactSecretKeyValuesLinear(withoutBasic);
+        String scrubbed = LinearSecretScrubber.scrubSecretsWithTags(
+                sanitized,
+                "[REDACTED]",
+                "[REDACTED]",
+                "[REDACTED]",
+                LinearSecretScrubber.DEFAULT_MIN_PREFIXED_KEY_SUFFIX_LEN,
+                true);
+        return redactSecretKeyValuesLinear(scrubbed);
     }
 
     private static String redactSecretKeyValuesLinear(String input) {
@@ -169,9 +170,9 @@ public final class TerminalSessionHybridRagRecall {
             if (pos >= len) {
                 break;
             }
-            if (input.startsWith("[REDACTED]", pos)
-                    && (pos + 10 == len || isUnquotedSecretTerminator(input.charAt(pos + 10)))) {
-                i = pos + 10;
+            int alreadyEnd = matchAlreadyRedactedKvValue(input, pos, len);
+            if (alreadyEnd > pos) {
+                i = alreadyEnd;
                 continue;
             }
             int replaceEnd;
@@ -180,7 +181,14 @@ public final class TerminalSessionHybridRagRecall {
                 replaceEnd = quotedEnd;
             } else {
                 int valEnd = pos;
-                while (valEnd < len && !isUnquotedSecretTerminator(input.charAt(valEnd))) {
+                while (valEnd < len) {
+                    if (input.startsWith("[REDACTED]", valEnd)) {
+                        valEnd += 10;
+                        continue;
+                    }
+                    if (isUnquotedSecretTerminator(input.charAt(valEnd))) {
+                        break;
+                    }
                     valEnd++;
                 }
                 if (valEnd == pos) {
@@ -203,6 +211,40 @@ public final class TerminalSessionHybridRagRecall {
         }
         out.append(input, copiedUpTo, len);
         return out.toString();
+    }
+
+    private static int matchAlreadyRedactedKvValue(String input, int pos, int len) {
+        if (input.startsWith("[REDACTED]", pos)) {
+            int end = pos + 10;
+            if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
+                return end;
+            }
+        }
+        if (pos < len && (input.charAt(pos) == '"' || input.charAt(pos) == '\'')) {
+            char q = input.charAt(pos);
+            if (input.startsWith("[REDACTED]", pos + 1)
+                    && pos + 11 < len
+                    && input.charAt(pos + 11) == q) {
+                int end = pos + 12;
+                if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
+                    return end;
+                }
+            }
+        }
+        if (pos + 1 < len && input.charAt(pos) == '\\'
+                && (input.charAt(pos + 1) == '"' || input.charAt(pos + 1) == '\'')) {
+            char q = input.charAt(pos + 1);
+            if (input.startsWith("[REDACTED]", pos + 2)
+                    && pos + 13 < len
+                    && input.charAt(pos + 12) == '\\'
+                    && input.charAt(pos + 13) == q) {
+                int end = pos + 14;
+                if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
+                    return end;
+                }
+            }
+        }
+        return -1;
     }
 
     private static boolean isSecretKeyIdentChar(char c) {
