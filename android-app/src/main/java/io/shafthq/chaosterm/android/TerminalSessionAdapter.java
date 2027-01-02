@@ -201,6 +201,19 @@ public final class TerminalSessionAdapter extends BaseAdapter {
 
         SubmitDisposition onSubmit(
                 String sessionId, List<StyledLine> nextLines, boolean smoothFollow) {
+            return onSubmitInternal(sessionId, nextLines, smoothFollow, false);
+        }
+
+        SubmitDisposition onSubmitBypassingReadingPause(
+                String sessionId, List<StyledLine> nextLines, boolean smoothFollow) {
+            return onSubmitInternal(sessionId, nextLines, smoothFollow, true);
+        }
+
+        private SubmitDisposition onSubmitInternal(
+                String sessionId,
+                List<StyledLine> nextLines,
+                boolean smoothFollow,
+                boolean bypassReadingPause) {
             boolean changedFromPending =
                     !this.pendingSessionIdAssigned || !Objects.equals(this.pendingSessionId, sessionId);
             boolean changedFromCommitted = !Objects.equals(this.committedSessionId, sessionId);
@@ -226,6 +239,15 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 this.pendingPausedNotify = false;
             }
             if (this.scrollPaused) {
+                if (bypassReadingPause) {
+                    // Commit unfrozen replay / lazy-history expansion once while keeping
+                    // scrollPaused armed so subsequent live spinner ticks stay deferred.
+                    this.pendingPausedLines = null;
+                    this.hasPendingPausedLines = false;
+                    this.pendingPausedSmoothFollow = false;
+                    this.pendingPausedNotify = false;
+                    return new SubmitDisposition(true, sessionChanged, snapshot, false);
+                }
                 this.pendingPausedLines = snapshot;
                 this.hasPendingPausedLines = true;
                 this.pendingPausedSmoothFollow = !sessionChanged && smoothFollow;
@@ -363,6 +385,22 @@ public final class TerminalSessionAdapter extends BaseAdapter {
                 String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
             ScrollPauseCoordinator.SubmitDisposition disp =
                     this.pauseCoordinator.onSubmit(sessionId, nextLines, smoothBottomFollow);
+            if (disp.shouldCommitNow()) {
+                commitOrDeferSnapshot(
+                        sessionId,
+                        disp.snapshotToCommit(),
+                        disp.sessionChanged(),
+                        disp.smoothFollow());
+                return true;
+            }
+            return false;
+        }
+
+        boolean submitLinesBypassingReadingPause(
+                String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
+            ScrollPauseCoordinator.SubmitDisposition disp =
+                    this.pauseCoordinator.onSubmitBypassingReadingPause(
+                            sessionId, nextLines, smoothBottomFollow);
             if (disp.shouldCommitNow()) {
                 commitOrDeferSnapshot(
                         sessionId,
@@ -674,6 +712,12 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     public boolean submitLines(
             String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
         return this.commitMachine.submitLines(sessionId, nextLines, smoothBottomFollow);
+    }
+
+    public boolean submitLinesBypassingReadingPause(
+            String sessionId, List<StyledLine> nextLines, boolean smoothBottomFollow) {
+        return this.commitMachine.submitLinesBypassingReadingPause(
+                sessionId, nextLines, smoothBottomFollow);
     }
 
     private static boolean isTargetAttachedToWindow(ListView attachedListView) {

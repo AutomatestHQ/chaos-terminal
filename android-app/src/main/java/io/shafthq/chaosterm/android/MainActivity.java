@@ -206,6 +206,7 @@ public final class MainActivity extends Activity
     private String lastRenderedSessionId = null;
     private long lastRenderedRevision = -1L;
     private boolean wasHoldingFrozenViewport = false;
+    private boolean pendingUnfrozenReplayCommit = false;
     private long lastDrawerRenderUptimeMs = 0L;
 
     private Dialog activeModalDialog = null;
@@ -1845,6 +1846,7 @@ public final class MainActivity extends Activity
 
         if (active == null) {
             wasHoldingFrozenViewport = false;
+            pendingUnfrozenReplayCommit = false;
             chromeViews.setSyncSpinnerVisible(false);
             terminalAdapter.setViewportFrozen(false);
             lastRenderedSessionId = null;
@@ -1916,19 +1918,29 @@ public final class MainActivity extends Activity
             }
             terminalAdapter.setViewportFrozen(true);
             wasHoldingFrozenViewport = true;
+            pendingUnfrozenReplayCommit = false;
         } else {
             boolean justUnfroze = wasHoldingFrozenViewport;
             wasHoldingFrozenViewport = false;
+            if (justUnfroze) {
+                pendingUnfrozenReplayCommit = true;
+            }
             terminalAdapter.setViewportFrozen(false);
 
             // RETRO-CARBON-15: Refresh line list without evicting preserved SpannedString LruCache
             boolean geometryOrBufferUpdated = active.consumeCacheInvalidationPending();
             long currentRev = active.buffer().outputRevision();
             boolean sameSession = active.sessionId().equals(lastRenderedSessionId);
+            if (!sameSession) {
+                pendingUnfrozenReplayCommit = false;
+            }
+            boolean commitUnfrozenReplayNow =
+                    pendingUnfrozenReplayCommit && !scrollCtrl.isInteractionHold();
             boolean snapshotCommitted = false;
             boolean useSmoothLiveTailFollow = false;
             int addedLines = 0;
             if (justUnfroze
+                    || commitUnfrozenReplayNow
                     || forceViewportUpdate
                     || geometryOrBufferUpdated
                     || !sameSession
@@ -1940,15 +1952,16 @@ public final class MainActivity extends Activity
                     viewportController.captureCurrentAnchorIfBrowsedUp(scrollCtrl);
                 }
                 addedLines =
-                        (sameSession && !justUnfroze)
+                        (sameSession && !justUnfroze && !commitUnfrozenReplayNow)
                                 ? active.consumeNewlyCommittedPrimaryLines()
                                 : 0;
-                if (!sameSession || justUnfroze) {
+                if (!sameSession || justUnfroze || commitUnfrozenReplayNow) {
                     active.consumeNewlyCommittedPrimaryLines();
                 }
                 useSmoothLiveTailFollow =
                         sameSession
                                 && !justUnfroze
+                                && !commitUnfrozenReplayNow
                                 && !forceViewportUpdate
                                 && !geometryOrBufferUpdated
                                 && !active.isReplayInProgress()
@@ -1961,11 +1974,22 @@ public final class MainActivity extends Activity
                         !useSmoothLiveTailFollow
                                 && scrollCtrl.isFollowingTail()
                                 && globalAutoFollowEnabled);
-                snapshotCommitted =
-                        terminalAdapter.submitLines(
-                                active.sessionId(),
-                                active.snapshotDisplayLines(),
-                                useSmoothLiveTailFollow);
+                if (commitUnfrozenReplayNow) {
+                    snapshotCommitted =
+                            terminalAdapter.submitLinesBypassingReadingPause(
+                                    active.sessionId(),
+                                    active.snapshotDisplayLines(),
+                                    useSmoothLiveTailFollow);
+                    if (snapshotCommitted) {
+                        pendingUnfrozenReplayCommit = false;
+                    }
+                } else {
+                    snapshotCommitted =
+                            terminalAdapter.submitLines(
+                                    active.sessionId(),
+                                    active.snapshotDisplayLines(),
+                                    useSmoothLiveTailFollow);
+                }
                 terminalAdapter.setForceWasAtBottomOverride(false);
                 copySheetController.refreshFindMatchesOnOutputIfOpen();
             }
@@ -2182,6 +2206,7 @@ public final class MainActivity extends Activity
             keyDockController.refreshAttachmentTrayUi();
         }
         wasHoldingFrozenViewport = false;
+        pendingUnfrozenReplayCommit = false;
         terminalAdapter.setViewportFrozen(false);
         terminalAdapter.setForceWasAtBottomOverride(false);
         if (target != null) {

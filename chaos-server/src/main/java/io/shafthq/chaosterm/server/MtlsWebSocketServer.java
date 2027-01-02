@@ -1734,7 +1734,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
         private static final long FORCE_REDRAW_COOLDOWN_NS = 150_000_000L;
         private final Set<String> sessionsNeedingSelfHeal = new HashSet<>();
         private final Set<String> sessionsNeedingAuthHeal = new java.util.LinkedHashSet<>();
-        private final Set<String> inFlightReplaySessions = new HashSet<>();
         private final Map<String, Long> lastAuthHealNs = new HashMap<>();
         private int queuedOutputBytes = 0;
 
@@ -1970,7 +1969,6 @@ public final class MtlsWebSocketServer implements AutoCloseable {
             synchronized (queueLock) {
                 sessionsNeedingSelfHeal.remove(sessionId);
                 sessionsNeedingAuthHeal.remove(sessionId);
-                inFlightReplaySessions.remove(sessionId);
                 lastAuthHealNs.remove(sessionId);
                 lastQuietDeliveredStateSignature.remove(sessionId);
                 if (perSessionQueuedBytes.getOrDefault(sessionId, 0) <= 0) {
@@ -2281,7 +2279,7 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                     controlQueue.clear();
                     outputQueue.clear();
                     perSessionQueuedBytes.clear();
-                    sessionsNeedingSelfHeal.clear(); sessionsNeedingAuthHeal.clear(); inFlightReplaySessions.clear(); lastAuthHealNs.clear();
+                    sessionsNeedingSelfHeal.clear(); sessionsNeedingAuthHeal.clear(); lastAuthHealNs.clear();
                     queuedOutputBytes = 0;
                     queueLock.notifyAll();
                 }
@@ -2879,24 +2877,16 @@ public final class MtlsWebSocketServer implements AutoCloseable {
                                     queuedOutputBytes = Math.max(0, queuedOutputBytes - chunk.data.length);
                                     addPerSessionBytesLocked(chunk.sessionId, -chunk.data.length);
                                     if (chunk.replayComplete) {
-                                        if (chunk.sessionId != null) {
-                                            inFlightReplaySessions.remove(chunk.sessionId);
-                                        }
                                         nextFrame = (chunk.endOffset >= 0L)
                                                 ? WsEnvelope.sessionReplayCompleteWatermarked(
                                                         chunk.sessionId, chunk.partialReplay, chunk.endOffset)
                                                 : WsEnvelope.sessionReplayComplete(chunk.sessionId, chunk.partialReplay);
                                     } else {
-                                        if (chunk.sessionId != null) {
-                                            if (chunk.isReplay) {
-                                                inFlightReplaySessions.add(chunk.sessionId);
-                                                if (pauseAfterFirstReplayChunkForTesting) {
-                                                    pauseAfterFirstReplayChunkForTesting = false;
-                                                    pauseOutputDrainForTesting = true;
-                                                }
-                                            } else {
-                                                inFlightReplaySessions.remove(chunk.sessionId);
-                                            }
+                                        if (chunk.sessionId != null
+                                                && chunk.isReplay
+                                                && pauseAfterFirstReplayChunkForTesting) {
+                                            pauseAfterFirstReplayChunkForTesting = false;
+                                            pauseOutputDrainForTesting = true;
                                         }
                                         nextFrame = (chunk.endOffset >= 0L)
                                                 ? WsEnvelope.sessionOutputWatermarked(

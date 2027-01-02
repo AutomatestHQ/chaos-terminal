@@ -17,6 +17,14 @@ import org.testng.annotations.Test;
 
 public class ReplayOrderingAndWatermarkRegressionTest {
 
+    private static Path resolveServerSource(String relativePath) {
+        Path moduleLocal = Path.of("src/main/java").resolve(relativePath);
+        if (Files.isRegularFile(moduleLocal)) {
+            return moduleLocal;
+        }
+        return Path.of("chaos-server/src/main/java").resolve(relativePath);
+    }
+
     @Test
     public void missingSessionDoesNotInvokeAtomicCompletionCallbacks() {
         try (PtySessionManager mgr = new PtySessionManager()) {
@@ -66,8 +74,7 @@ public class ReplayOrderingAndWatermarkRegressionTest {
             throws Exception {
         String wsSrc =
                 Files.readString(
-                        Path.of(
-                                "src/main/java/io/shafthq/chaosterm/server/MtlsWebSocketServer.java"));
+                        resolveServerSource("io/shafthq/chaosterm/server/MtlsWebSocketServer.java"));
         Assertions.assertThat(wsSrc).doesNotContain("if (inFlightReplaySessions.contains(sid))");
         Assertions.assertThat(wsSrc)
                 .contains(
@@ -99,17 +106,31 @@ public class ReplayOrderingAndWatermarkRegressionTest {
                 }
                 Assertions.assertThat(mgr.currentOutputWatermark(sid)).isGreaterThanOrEqualTo(25L);
 
-                // Start a live stream burst while subscribing with an artificial pause inside
-                // onCompleteUnderLock: outputLock MUST hold back live PTY chunks until the
-                // completion callback finishes recording SESSION_REPLAY_COMPLETE.
-                mgr.sendInput(
-                        sid,
-                        "i=0; while [ $i -lt 250 ]; do printf 'LIVE_BURST_ROW_%03d\\n' $i; i=$((i+1)); done\n"
-                                .getBytes(StandardCharsets.UTF_8));
-
+                // Phase 1: subscribeWithTailReplayOutcome with deterministic concurrent live writer.
+                // Feeder waits until onCompleteUnderLock holds outputLock, then emits live PTY bytes
+                // immediately while the callback parks briefly. outputLock MUST serialize live chunks
+                // strictly after COMPLETE.
                 List<String> events = Collections.synchronizedList(new ArrayList<>());
                 AtomicLong completeEndOffset = new AtomicLong(-1L);
+                CountDownLatch callbackEntered = new CountDownLatch(1);
                 CountDownLatch sawLiveAfterComplete = new CountDownLatch(1);
+
+                Thread phase1Feeder =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        if (callbackEntered.await(5, TimeUnit.SECONDS)) {
+                                            mgr.sendInput(
+                                                    sid,
+                                                    "printf 'PHASE1_LIVE_01\\nPHASE1_LIVE_02\\n'\n"
+                                                            .getBytes(StandardCharsets.UTF_8));
+                                        }
+                                    } catch (Exception ignored) {
+                                    }
+                                },
+                                "replay-order-phase1-feeder");
+                phase1Feeder.setDaemon(true);
+                phase1Feeder.start();
 
                 PtySessionManager.SessionOutputListener listener =
                         new PtySessionManager.SessionOutputListener() {
@@ -143,23 +164,42 @@ public class ReplayOrderingAndWatermarkRegressionTest {
                                 65536,
                                 listener,
                                 completed -> {
-                                    // Hold outputLock briefly while PTY reader thread is hammering output.
-                                    LockSupport.parkNanos(25_000_000L);
+                                    callbackEntered.countDown();
+                                    LockSupport.parkNanos(30_000_000L);
                                     completeEndOffset.set(completed.endOffset());
                                     events.add("COMPLETE:" + completed.endOffset());
                                 });
 
                 Assertions.assertThat(outcome.subscribed()).isTrue();
                 Assertions.assertThat(completeEndOffset.get()).isEqualTo(outcome.endOffset());
-
-                // Wait for at least one live chunk after subscribe so the race window is exercised.
                 Assertions.assertThat(sawLiveAfterComplete.await(5, TimeUnit.SECONDS)).isTrue();
+                phase1Feeder.join(2000L);
 
-                // Now also exercise replayScrollbackOnlyOutcome on the already-subscribed listener
-                // with a watermark behind currentTotal while live output continues.
+                // Phase 2: replayScrollbackOnlyOutcome with watermark + deterministic live writer
+                // competing during onCompleteUnderLock.
                 long replayStartMark = Math.max(0L, completeEndOffset.get() - 10L);
                 List<String> attachEvents = Collections.synchronizedList(new ArrayList<>());
                 AtomicLong attachCompleteOffset = new AtomicLong(-1L);
+                CountDownLatch attachCallbackEntered = new CountDownLatch(1);
+                CountDownLatch sawAttachLiveAfterComplete = new CountDownLatch(1);
+
+                Thread phase2Feeder =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        if (attachCallbackEntered.await(5, TimeUnit.SECONDS)) {
+                                            mgr.sendInput(
+                                                    sid,
+                                                    "printf 'PHASE2_LIVE_01\\nPHASE2_LIVE_02\\n'\n"
+                                                            .getBytes(StandardCharsets.UTF_8));
+                                        }
+                                    } catch (Exception ignored) {
+                                    }
+                                },
+                                "replay-order-phase2-feeder");
+                phase2Feeder.setDaemon(true);
+                phase2Feeder.start();
+
                 PtySessionManager.SessionOutputListener attachListener =
                         new PtySessionManager.SessionOutputListener() {
                             @Override
@@ -180,6 +220,11 @@ public class ReplayOrderingAndWatermarkRegressionTest {
                                                 + startOffset
                                                 + ":"
                                                 + endOffset);
+                                if (!isReplay
+                                        && attachCompleteOffset.get() >= 0L
+                                        && startOffset >= attachCompleteOffset.get()) {
+                                    sawAttachLiveAfterComplete.countDown();
+                                }
                             }
                         };
 
@@ -190,7 +235,8 @@ public class ReplayOrderingAndWatermarkRegressionTest {
                                 65536,
                                 attachListener,
                                 completed -> {
-                                    LockSupport.parkNanos(15_000_000L);
+                                    attachCallbackEntered.countDown();
+                                    LockSupport.parkNanos(30_000_000L);
                                     attachCompleteOffset.set(completed.endOffset());
                                     attachEvents.add("COMPLETE:" + completed.endOffset());
                                 });
@@ -198,6 +244,9 @@ public class ReplayOrderingAndWatermarkRegressionTest {
                 Assertions.assertThat(attachOutcome.subscribed()).isTrue();
                 Assertions.assertThat(attachCompleteOffset.get())
                         .isEqualTo(attachOutcome.endOffset());
+                Assertions.assertThat(sawAttachLiveAfterComplete.await(5, TimeUnit.SECONDS))
+                        .isTrue();
+                phase2Feeder.join(2000L);
 
                 // Verify ordering invariant on subscribeWithTailReplayOutcome:
                 // Every event before COMPLETE must be REPLAY (never LIVE), and every LIVE event

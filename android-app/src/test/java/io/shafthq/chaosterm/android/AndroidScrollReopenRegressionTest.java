@@ -93,6 +93,130 @@ public class AndroidScrollReopenRegressionTest {
     }
 
     @Test
+    public void unfrozenLazyFullHistoryExpansionCommitsOnceWhileKeepingReadingPauseActive() {
+        TerminalSessionAdapter.ScrollPauseCoordinator coordinator =
+                new TerminalSessionAdapter.ScrollPauseCoordinator();
+        TerminalSessionAdapter.LayoutStateBridge bridge =
+                new TerminalSessionAdapter.LayoutStateBridge() {
+                    @Override
+                    public boolean isInLayout() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean isAttachedToWindow() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean postNextFrame(Runnable action) {
+                        action.run();
+                        return true;
+                    }
+                };
+        AtomicInteger commitCount = new AtomicInteger(0);
+        TerminalSessionAdapter.DeferredLayoutCommitMachine machine =
+                new TerminalSessionAdapter.DeferredLayoutCommitMachine(
+                        coordinator,
+                        bridge,
+                        new TerminalSessionAdapter.DeferredLayoutCommitMachine.CommitHooks() {
+                            @Override
+                            public TerminalSessionAdapter.ScrollAnchor capturePreCommitAnchor(
+                                    String committedSessionId, List<StyledLine> committedLines) {
+                                return null;
+                            }
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    TerminalSessionAdapter.ScrollAnchor capturedAnchor,
+                                    List<StyledLine> newCommittedLines,
+                                    boolean wasSessionSwitch,
+                                    boolean wasDeferred) {
+                                commitCount.incrementAndGet();
+                            }
+                        });
+
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("tail-1"))).isTrue();
+        machine.setScrollPaused(true);
+        // Live spinner tick stays paused.
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("spinner"))).isFalse();
+        Assertions.assertThat(commitCount.get()).isEqualTo(1);
+
+        // Unfrozen lazy full-history expansion commits once while preserving scrollPaused==true.
+        List<StyledLine> expanded =
+                List.of(
+                        new StyledLine(0L, Collections.emptyList(), false, "hist-1"),
+                        new StyledLine(1L, Collections.emptyList(), false, "hist-2"),
+                        new StyledLine(2L, Collections.emptyList(), false, "tail-1"));
+        Assertions.assertThat(
+                        machine.submitLinesBypassingReadingPause("hrsd", expanded, false))
+                .isTrue();
+        Assertions.assertThat(commitCount.get()).isEqualTo(2);
+        Assertions.assertThat(machine.committedCount()).isEqualTo(3);
+        Assertions.assertThat(coordinator.isScrollPaused()).isTrue();
+        Assertions.assertThat(coordinator.hasPendingPausedUpdate()).isFalse();
+
+        // Subsequent live spinner ticks remain deferred so no snap-back loop occurs.
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("spinner-2"))).isFalse();
+        Assertions.assertThat(commitCount.get()).isEqualTo(2);
+    }
+
+    @Test
+    public void interruptedReplayReplacedByAuthoritativeSnapshotResetsBufferAndRawTailWithoutPrematureSettle() {
+        io.shafthq.chaosterm.core.AnsiTerminalBuffer serverBuf =
+                new io.shafthq.chaosterm.core.AnsiTerminalBuffer(80, 6, 200);
+        for (int i = 1; i <= 12; i++) {
+            serverBuf.appendAnsi("AUTH_NEW_LINE_" + i + "\r\n");
+        }
+        byte[] authSnap = serverBuf.exportAuthoritativeAnsiSnapshot(16384);
+
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "p12-sid",
+                        "p12-tab",
+                        "PTY",
+                        "/tmp",
+                        "/bin/sh",
+                        true,
+                        0,
+                        false,
+                        80,
+                        6);
+
+        // Chunk 0 of an interrupted earlier replay writes stale scrollback into buffer + rawTail.
+        StringBuilder staleChunk0 = new StringBuilder();
+        for (int i = 1; i <= 15; i++) {
+            staleChunk0.append("STALE_OLD_CHUNK0_LINE_").append(i).append("\r\n");
+        }
+        byte[] staleBytes = staleChunk0.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(
+                1L, staleBytes, "", true, false, false, 80, 6, false, 0L, (long) staleBytes.length);
+        Assertions.assertThat(model.isReplayInProgress()).isTrue();
+
+        // Replacement authoritative snapshot arrives directly (NO premature SESSION_REPLAY_COMPLETE).
+        model.applySessionOutputFrame(
+                1L, authSnap, "", true, true, false, 80, 6, false, -1L, 5000L);
+        // Replay must remain continuously in progress until the single closing marker arrives.
+        Assertions.assertThat(model.isReplayInProgress()).isTrue();
+
+        // Closing authoritative SESSION_REPLAY_COMPLETE settles the replay cleanly.
+        model.onWatermarkedReplayComplete(1L, true, 5000L, 80, 6, false);
+        Assertions.assertThat(model.isReplayInProgress()).isFalse();
+
+        String rendered =
+                String.join(
+                        "\n",
+                        model.snapshotDisplayLines().stream().map(StyledLine::plainText).toList());
+        Assertions.assertThat(rendered).contains("AUTH_NEW_LINE_12");
+        Assertions.assertThat(rendered).doesNotContain("STALE_OLD_CHUNK0_LINE_");
+        String rawTail =
+                new String(
+                        model.snapshotRecentRawAnsiTail(65536),
+                        java.nio.charset.StandardCharsets.UTF_8);
+        Assertions.assertThat(rawTail).doesNotContain("STALE_OLD_CHUNK0_LINE_");
+    }
+
+    @Test
     public void partialBannerDismissalPersistsPerSessionAndReplayGeneration() throws Exception {
         TerminalUiKit.WorkspaceChromeViews chrome =
                 new TerminalUiKit.WorkspaceChromeViews(null, null);

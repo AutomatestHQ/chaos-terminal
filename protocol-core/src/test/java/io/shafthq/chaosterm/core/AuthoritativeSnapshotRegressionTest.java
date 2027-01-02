@@ -66,6 +66,32 @@ Assertions.assertThat(s.endsWith("\033") || s.endsWith("\033[")).as("%s", "Tiny 
     }
 
     @Test
+    public void primaryAuthoritativeSnapshotClearsPreExistingStaleScrollbackWithoutResetForReplay() {
+        AnsiTerminalBuffer src = new AnsiTerminalBuffer(80, 6, 200);
+        for (int i = 1; i <= 12; i++) {
+            src.appendAnsi("FRESH_SNAP_ROW_" + i + "\r\n");
+        }
+        byte[] snap = src.exportAuthoritativeAnsiSnapshot(16384);
+
+        AnsiTerminalBuffer dst = new AnsiTerminalBuffer(80, 6, 200);
+        for (int i = 1; i <= 15; i++) {
+            dst.appendAnsi("LEFTOVER_STALE_HIST_" + i + "\r\n");
+        }
+        // Feed authoritative snapshot directly without calling resetForReplay first (simulating
+        // an interrupting enqueueAuthSnapshot on any Xterm-compatible client).
+        dst.feedBytes(snap);
+        dst.expirePendingFreezeIfDue(Long.MAX_VALUE / 2L);
+        String rendered =
+                String.join(
+                        "\n",
+                        dst.snapshotLines(true).stream()
+                                .map(AnsiTerminalBuffer.StyledLine::plainText)
+                                .toList());
+        Assertions.assertThat(rendered).contains("FRESH_SNAP_ROW_12");
+        Assertions.assertThat(rendered).doesNotContain("LEFTOVER_STALE_HIST_");
+    }
+
+    @Test
     public void histAnsiPreservesSgrFormattingAcrossScrollbackReplay() {
         AnsiTerminalBuffer src = new AnsiTerminalBuffer(80, 6, 200);
         // Push styled lines above the active 6-row viewport into historyLines
