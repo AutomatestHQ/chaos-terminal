@@ -29,11 +29,11 @@ public final class EgyptianVoiceRefinementAndResumeHudFrameTest {
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.render("\u001B[31m\u001B]52;c;A\u0007\u202E", 1, 2, 512))
                 .contains("VSR[arz]");
 
-        String dirty = "\u001B[32marz\u001B[0m\u001B]0;title\u0007\u001BP+q544e\u001B\\\u009B1m-eg[]\u202E\u061C\u0085\n";
+        String dirty = "\u001B[32marz\u001B[0m\u001B]0;title\u0007\u001BP+q544e\u001B\\\u009B1m-eg[]\u202E\u2028\u2029\u061C\u0085\n";
         String rendered = EgyptianVoiceRefinementAndResumeHudFrame.render(dirty, 2, 5, 1024);
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(rendered)).isTrue();
         assertThat(rendered).contains("VSR[arz-eg] 2/5 vram=1024MiB vc=31");
-        assertThat(rendered).doesNotContain("544e");
+        assertThat(rendered).doesNotContain("544e", "\u2028", "\u2029");
     }
 
     @Test
@@ -64,6 +64,8 @@ public final class EgyptianVoiceRefinementAndResumeHudFrameTest {
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\n" + end)).isFalse();
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\u0085" + end)).isFalse();
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\u202E" + end)).isFalse();
+        assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\u2028" + end)).isFalse();
+        assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\u2029" + end)).isFalse();
         assertThat(EgyptianVoiceRefinementAndResumeHudFrame.isValidFrame(start + "ok\u061C" + end)).isFalse();
     }
 }

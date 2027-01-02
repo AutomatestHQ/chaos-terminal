@@ -256,4 +256,17 @@ public final class TerminalHyperlinkSupportTest {
         Assertions.assertThat(unstarved).isNotNull();
         Assertions.assertThat(unstarved.uri()).isEqualTo("https://example.com/part1/part2/final-path");
     }
+
+    @Test
+    public void wrappedInvalidJoinedUrlFailsClosedInsteadOfReturningTruncatedRow() {
+        List<String> wrappedMalformed =
+                List.of("open https://example.test/valid-prefix", "[invalid-uri-tail]");
+        Assertions.assertThat(
+                        TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                                wrappedMalformed, 1, 10, r -> r == 0))
+                .isNull();
+        Assertions.assertThat(
+                        TerminalHyperlinkSupport.findHttpUrlAcrossWrap(wrappedMalformed, 1, 10))
+                .isNull();
+    }
 }

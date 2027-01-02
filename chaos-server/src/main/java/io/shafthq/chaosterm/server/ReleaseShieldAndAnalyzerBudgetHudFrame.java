@@ -101,6 +101,8 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrame {
                 || (c >= 0x80 && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u2028'
+                || c == '\u2029'
                 || c == '\u061C';
     }
 }
