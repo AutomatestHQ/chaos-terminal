@@ -111,9 +111,14 @@ public final class VoicePttFrames {
                 i = skipCsiParameters(raw, i + 1);
                 continue;
             }
-            // 8-bit OSC (U+009D ... BEL / ST U+009C)
+            // 8-bit OSC (U+009D ... BEL / ST)
             if (c == 0x9D) {
-                i = skipOscSequence(raw, i + 1);
+                i = skipStringSequence(raw, i + 1, true);
+                continue;
+            }
+            // 8-bit DCS/SOS/PM/APC (U+0090, U+0098, U+009E, U+009F ... ST only)
+            if (c == 0x90 || c == 0x98 || c == 0x9E || c == 0x9F) {
+                i = skipStringSequence(raw, i + 1, false);
                 continue;
             }
             // Line breaks & horizontal whitespace -> single space
@@ -125,18 +130,22 @@ public final class VoicePttFrames {
                 i++;
                 continue;
             }
-            // Remaining C0, DEL, C1, and Unicode Bidi controls dropped without inserting space
-            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || isBidiControl(c)) {
+            // Remaining C0, DEL, C1, Bidi, and invisible Cf format controls dropped without inserting space
+            if (isUnsafeControlOrInvisible(c)) {
                 i++;
                 continue;
             }
-            if (pendingSpace) {
-                out.append(' ');
-                pendingSpace = false;
-            }
             if (Character.isHighSurrogate(c)) {
                 if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    out.append(c).append(raw.charAt(i + 1));
+                    char low = raw.charAt(i + 1);
+                    int cp = Character.toCodePoint(c, low);
+                    if ((cp < 0xE0000 || cp > 0xE007F) && Character.getType(cp) != Character.FORMAT) {
+                        if (pendingSpace) {
+                            out.append(' ');
+                            pendingSpace = false;
+                        }
+                        out.append(c).append(low);
+                    }
                     i += 2;
                 } else {
                     i++;
@@ -146,6 +155,10 @@ public final class VoicePttFrames {
             if (Character.isLowSurrogate(c)) {
                 i++;
                 continue;
+            }
+            if (pendingSpace) {
+                out.append(' ');
+                pendingSpace = false;
             }
             out.append(c);
             i++;
@@ -164,9 +177,12 @@ public final class VoicePttFrames {
             return skipCsiParameters(s, next + 1);
         }
         if (lead == ']') {
-            return skipOscSequence(s, next + 1);
+            return skipStringSequence(s, next + 1, true);
         }
-        return Math.min(len, next + 1);
+        if (lead == 'P' || lead == 'X' || lead == '^' || lead == '_') {
+            return skipStringSequence(s, next + 1, false);
+        }
+        return skipEscFinal(s, next);
     }
 
     private static int skipCsiParameters(String s, int start) {
@@ -174,6 +190,9 @@ public final class VoicePttFrames {
         int i = start;
         while (i < len) {
             char c = s.charAt(i);
+            if (c == 0x18 || c == 0x1A) {
+                return i + 1;
+            }
             if (c >= 0x40 && c <= 0x7E) {
                 return i + 1;
             }
@@ -185,16 +204,23 @@ public final class VoicePttFrames {
         return len;
     }
 
-    private static int skipOscSequence(String s, int start) {
+    private static int skipStringSequence(String s, int start, boolean allowBel) {
         int len = s.length();
         int i = start;
         while (i < len) {
             char c = s.charAt(i);
-            if (c == 0x07 || c == 0x9C) {
+            if (allowBel && c == 0x07) {
                 return i + 1;
             }
-            if (c == 0x1B && i + 1 < len && s.charAt(i + 1) == '\\') {
-                return i + 2;
+            if (c == 0x9C || c == 0x18 || c == 0x1A) {
+                return i + 1;
+            }
+            if (c == 0x1B) {
+                return (i + 1 < len && s.charAt(i + 1) == '\\') ? i + 2 : i;
+            }
+            if (c == 0x90 || c == 0x98 || c == 0x9B
+                    || c == 0x9D || c == 0x9E || c == 0x9F) {
+                return i;
             }
             if (c == '\r' || c == '\n') {
                 return i;
@@ -204,12 +230,38 @@ public final class VoicePttFrames {
         return len;
     }
 
-    private static boolean isBidiControl(char c) {
-        return (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C';
+    private static int skipEscFinal(String s, int start) {
+        int len = s.length();
+        int i = start;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == 0x18 || c == 0x1A) {
+                return i + 1;
+            }
+            if (c >= 0x20 && c <= 0x2F) {
+                i++;
+                continue;
+            }
+            if (c >= 0x30 && c <= 0x7E) {
+                return i + 1;
+            }
+            return i;
+        }
+        return len;
+    }
+
+    private static boolean isUnsafeControlOrInvisible(char c) {
+        return c < 0x20
+                || c == 0x7F
+                || (c >= 0x80 && c <= 0x9F)
+                || c == '\u00AD'
+                || c == '\u061C'
+                || c == '\u180E'
+                || (c >= '\u200B' && c <= '\u200F')
+                || (c >= '\u202A' && c <= '\u202E')
+                || (c >= '\u2060' && c <= '\u206F')
+                || c == '\uFEFF'
+                || Character.getType(c) == Character.FORMAT;
     }
 
     private static String clampSurrogateSafe(String s, int maxChars) {

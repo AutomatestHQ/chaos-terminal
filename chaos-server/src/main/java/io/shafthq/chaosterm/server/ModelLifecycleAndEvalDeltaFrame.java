@@ -65,74 +65,7 @@ public final class ModelLifecycleAndEvalDeltaFrame {
    */
   public static String stripAnsiAndOsc52(String input) {
     Objects.requireNonNull(input, "input");
-    int len = input.length();
-    StringBuilder out = new StringBuilder(len);
-    int i = 0;
-    while (i < len) {
-      char ch = input.charAt(i);
-      if (ch == '\u001B') {
-        if (i + 1 >= len) {
-          i++;
-          continue;
-        }
-        char next = input.charAt(i + 1);
-        if (next == '[') {
-          i += 2;
-          while (i < len) {
-            char c = input.charAt(i++);
-            if (c >= 0x40 && c <= 0x7e) {
-              break;
-            }
-          }
-          continue;
-        }
-        if (next == ']') {
-          i += 2;
-          while (i < len) {
-            char c = input.charAt(i++);
-            if (c == '\u0007' || c == '\u009C') {
-              break;
-            }
-            if (c == '\u001B' && i < len && input.charAt(i) == '\\') {
-              i++;
-              break;
-            }
-          }
-          continue;
-        }
-        i += 2;
-        continue;
-      }
-      if (ch == '\u009B') {
-        i++;
-        while (i < len) {
-          char c = input.charAt(i++);
-          if (c >= 0x40 && c <= 0x7e) {
-            break;
-          }
-        }
-        continue;
-      }
-      if (ch == '\u009D') {
-        i++;
-        while (i < len) {
-          char c = input.charAt(i++);
-          if (c == '\u0007' || c == '\u009C') {
-            break;
-          }
-          if (c == '\u001B' && i < len && input.charAt(i) == '\\') {
-            i++;
-            break;
-          }
-        }
-        continue;
-      }
-      if (ch >= 0x20 && ch != 0x7F && (ch < 0x80 || ch > 0x9F) && ch != '\u2014') {
-        out.append(ch);
-      }
-      i++;
-    }
-    return out.toString();
+    return TerminalHudTextSanitizer.sanitize(input, TerminalHudTextSanitizer.FLAG_STRIP_EM_DASH);
   }
 
   /** Validates strict #RRGGBB hex tokens and rejects the banned legacy hex from Caliber v2.1 frames. */

@@ -363,7 +363,8 @@ public final class ConnectionDoctorAndDeckHudInspector {
         if (extraIsSensitive) {
             return "[REDACTED_SENSITIVE_CLIPBOARD]";
         }
-        String noAnsi = stripAnsiLinear(rawText);
+        String prepared = preserveDigitLetterZwspBoundary(rawText);
+        String noAnsi = stripAnsiLinear(prepared);
         String scrubbed = ForgeUndoDiffAndSwarmInspector.scrubSecretsWithTags(
                 noAnsi, "[REDACTED_JWT]", "[REDACTED_TOKEN]", "[REDACTED_TOKEN]");
         return redactStandaloneOtpLinear(scrubbed);
@@ -467,95 +468,44 @@ public final class ConnectionDoctorAndDeckHudInspector {
     }
 
     private static String stripAnsiLinear(String raw) {
-        if (!hasEscapeOrC1(raw)) {
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_STRIP_ZWJ
+                        | TerminalHudTextSanitizer.FLAG_BREAK_STRING_ON_NEWLINE);
+    }
+
+    private static String preserveDigitLetterZwspBoundary(String raw) {
+        if (raw.indexOf('\u200B') < 0) {
             return raw;
         }
         int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
-        int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u009B') {
-                i = consumeCsi(raw, i + 1, n);
-                continue;
-            }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = consumeStringSequence(raw, i + 1, n);
-                continue;
-            }
-            if (c >= '\u0080' && c <= '\u009F') {
-                i++;
-                continue;
-            }
-            if (c != '\u001B') {
-                out.append(c);
-                i++;
-                continue;
-            }
-            if (i + 1 >= n) {
-                break;
-            }
-            char next = raw.charAt(i + 1);
-            if (next == '[') {
-                i = consumeCsi(raw, i + 2, n);
-            } else if (next == ']' || next == 'P' || next == 'X' || next == '^' || next == '_') {
-                i = consumeStringSequence(raw, i + 2, n);
-            } else if (next >= 0x20 && next <= 0x2F) {
-                i += 2;
-                while (i < n && raw.charAt(i) >= 0x20 && raw.charAt(i) <= 0x2F) {
-                    i++;
-                }
-                if (i < n && raw.charAt(i) >= 0x30 && raw.charAt(i) <= 0x7E) {
-                    i++;
-                }
-            } else if (next >= 0x30 && next <= 0x7E) {
-                i += 2;
-            } else {
-                i++;
-            }
-        }
-        return out.toString();
-    }
-
-    private static boolean hasEscapeOrC1(String raw) {
-        int n = raw.length();
+        StringBuilder out = null;
+        int copied = 0;
         for (int i = 0; i < n; i++) {
-            char c = raw.charAt(i);
-            if (c == '\u001B' || (c >= '\u0080' && c <= '\u009F')) {
-                return true;
+            if (raw.charAt(i) != '\u200B') {
+                continue;
+            }
+            int prev = i > 0 ? raw.codePointBefore(i) : -1;
+            int next = i + 1 < n ? raw.codePointAt(i + 1) : -1;
+            boolean digitToLetter = prev >= 0 && next >= 0
+                    && ((Character.isDigit(prev) && Character.isLetter(next))
+                            || (Character.isLetter(prev) && Character.isDigit(next)));
+            if (digitToLetter) {
+                if (out == null) {
+                    out = new StringBuilder(n);
+                }
+                out.append(raw, copied, i).append(' ');
+                copied = i + 1;
             }
         }
-        return false;
-    }
-
-    private static int consumeCsi(String raw, int i, int n) {
-        while (i < n && raw.charAt(i) >= 0x30 && raw.charAt(i) <= 0x3F) {
-            i++;
+        if (out == null) {
+            return raw;
         }
-        while (i < n && raw.charAt(i) >= 0x20 && raw.charAt(i) <= 0x2F) {
-            i++;
-        }
-        if (i < n && raw.charAt(i) >= 0x40 && raw.charAt(i) <= 0x7E) {
-            i++;
-        }
-        return i;
-    }
-
-    private static int consumeStringSequence(String raw, int i, int n) {
-        while (i < n) {
-            char oc = raw.charAt(i);
-            if (oc == '\u0007' || oc == '\u009C') {
-                return i + 1;
-            }
-            if (oc == '\u001B' && i + 1 < n && raw.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            if (oc == '\n' || oc == '\r') {
-                return i;
-            }
-            i++;
-        }
-        return i;
+        out.append(raw, copied, n);
+        return out.toString();
     }
 
     private static String redactStandaloneOtpLinear(String s) {

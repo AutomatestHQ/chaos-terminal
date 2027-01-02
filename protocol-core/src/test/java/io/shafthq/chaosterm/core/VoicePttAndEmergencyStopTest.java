@@ -56,6 +56,17 @@ public final class VoicePttAndEmergencyStopTest {
         Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("password=\nsupersecret").contains("supersecret")).isFalse();
         Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("pa\u0007ssword=supersecret").contains("supersecret")).isFalse();
         Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("hello \u001B[31mred\u001B[0m \u009B31mcsi\u0020\u202Ebidi\u2066\u0085next\u2028line\u2029end")).isEqualTo("hello red csi bidi next line end");
+        // #441: VT500 CAN/SUB abort, ESC/C1 re-entry, DCS/APC, and Cf/Unicode Tag invisible stripping
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001B]0;t\u0018PAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001B]0;t\u001APAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001BPdcs\u0018PAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001B_apc\u001APAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001B]0;t\u001B[31mPAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001BPdcs\u009B31mPAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u001BPdcs\u0007stilldcs\u001B\\PAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("\u0090c1dcs\u009C\u009Fc1apc\u0018PAYLOAD")).isEqualTo("PAYLOAD");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("A\u200EB\u200FC\uDB40\uDC20D\u200BE\u200DF")).isEqualTo("ABCDEF");
+        Assertions.assertThat(VoicePttFrames.sanitizeStagedTranscript("hello \uDB40\uDC20")).isEqualTo("hello");
         // UTF-16 surrogate boundary safety at MAX_TRANSCRIPT_CHARS
         StringBuilder surrogateOverflow = new StringBuilder(VoicePttFrames.MAX_TRANSCRIPT_CHARS + 4);
         for (int i = 0; i < VoicePttFrames.MAX_TRANSCRIPT_CHARS - 1; i++) {

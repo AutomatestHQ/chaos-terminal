@@ -27,6 +27,8 @@ public final class TerminalHudTextSanitizer {
     public static final int FLAG_CRLF_TO_SPACE = 1 << 8;
     public static final int FLAG_LF_TO_SPACE = 1 << 9;
     public static final int FLAG_TAB_TO_SPACE = 1 << 10;
+    public static final int FLAG_STRIP_EM_DASH = 1 << 11;
+    public static final int FLAG_BREAK_STRING_ON_NEWLINE = 1 << 12;
 
     private TerminalHudTextSanitizer() {
     }
@@ -65,6 +67,8 @@ public final class TerminalHudTextSanitizer {
         boolean crlfToSpace = (flags & FLAG_CRLF_TO_SPACE) != 0;
         boolean lfToSpace = (flags & FLAG_LF_TO_SPACE) != 0;
         boolean tabToSpace = (flags & FLAG_TAB_TO_SPACE) != 0;
+        boolean stripEmDash = (flags & FLAG_STRIP_EM_DASH) != 0;
+        boolean breakStringOnNewline = (flags & FLAG_BREAK_STRING_ON_NEWLINE) != 0;
 
         int len = input.length();
         StringBuilder out = new StringBuilder(len);
@@ -79,9 +83,9 @@ public final class TerminalHudTextSanitizer {
                 if (next == '[') {
                     i = skipCsi(input, i + 2);
                 } else if (next == ']') {
-                    i = skipStringSequence(input, i + 2, true);
+                    i = skipStringSequence(input, i + 2, true, breakStringOnNewline);
                 } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(input, i + 2, false);
+                    i = skipStringSequence(input, i + 2, false, breakStringOnNewline);
                 } else if (skipSingleShift && (next == 'N' || next == 'O')) {
                     i = skipSingleShift(input, i + 2);
                 } else {
@@ -94,11 +98,11 @@ public final class TerminalHudTextSanitizer {
                 continue;
             }
             if (c == '\u009D') {
-                i = skipStringSequence(input, i + 1, true);
+                i = skipStringSequence(input, i + 1, true, breakStringOnNewline);
                 continue;
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(input, i + 1, false);
+                i = skipStringSequence(input, i + 1, false, breakStringOnNewline);
                 continue;
             }
             if (skipSingleShift && (c == '\u008E' || c == '\u008F')) {
@@ -167,6 +171,10 @@ public final class TerminalHudTextSanitizer {
                 i++;
                 continue;
             }
+            if (stripEmDash && c == '\u2014') {
+                i++;
+                continue;
+            }
             out.append(c);
             i++;
         }
@@ -216,7 +224,7 @@ public final class TerminalHudTextSanitizer {
         return len;
     }
 
-    private static int skipStringSequence(String s, int i, boolean allowBel) {
+    private static int skipStringSequence(String s, int i, boolean allowBel, boolean breakOnNewline) {
         int len = s.length();
         while (i < len) {
             char c = s.charAt(i);
@@ -231,6 +239,9 @@ public final class TerminalHudTextSanitizer {
             }
             if (c == '\u0090' || c == '\u0098' || c == '\u009B'
                     || c == '\u009D' || c == '\u009E' || c == '\u009F') {
+                return i;
+            }
+            if (breakOnNewline && (c == '\n' || c == '\r')) {
                 return i;
             }
             i++;

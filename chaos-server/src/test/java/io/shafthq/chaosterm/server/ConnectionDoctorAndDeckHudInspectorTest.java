@@ -256,11 +256,21 @@ public final class ConnectionDoctorAndDeckHudInspectorTest {
         String fpOut = ConnectionDoctorAndDeckHudInspector.redactSensitiveText("\u001B712345678", false);
         Assertions.assertThat(fpOut).isEqualTo("[REDACTED_OTP]");
         String zwTrailing = ConnectionDoctorAndDeckHudInspector.redactSensitiveText("OTP 904321\u200Bexpires", false);
-        Assertions.assertThat(zwTrailing).isEqualTo("OTP [REDACTED_OTP]\u200Bexpires");
+        Assertions.assertThat(zwTrailing).isEqualTo("OTP [REDACTED_OTP] expires");
         String zwjOtp = ConnectionDoctorAndDeckHudInspector.redactSensitiveText("OTP 904\u200D321", false);
         Assertions.assertThat(zwjOtp).isEqualTo("OTP [REDACTED_OTP]");
         String bidiOtp = ConnectionDoctorAndDeckHudInspector.redactSensitiveText("OTP 904\u200E321", false);
         Assertions.assertThat(bidiOtp).isEqualTo("OTP [REDACTED_OTP]");
+
+        // #441: VT500 CAN/SUB abort, ESC/C1 re-entry, DCS/APC, and Cf/Tag invisible stripping
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "\u001B]0;hdr\u0018OTP 123456", false)).isEqualTo("OTP [REDACTED_OTP]");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "\u001BPdcs\u001AOTP 654321", false)).isEqualTo("OTP [REDACTED_OTP]");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "\u001B]0;hdr\u001B[31mOTP 777888", false)).isEqualTo("OTP [REDACTED_OTP]");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "A\u200EB\u200FC\uDB40\uDC20D\u200BE", false)).isEqualTo("ABCDE");
     }
 
     @Test

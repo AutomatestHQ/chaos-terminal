@@ -24,7 +24,8 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     private static final int FORBIDDEN_B = 0x96;
 
     private static final Set<String> SHELL_WRAPPERS = Set.of(
-            "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice", "timeout", "eval", "xargs"
+            "env", "command", "builtin", "exec", "nohup", "time", "nice", "ionice",
+            "timeout", "eval", "xargs", "stdbuf", "setsid", "chrt", "taskset"
     );
 
     private static final Set<String> SUBSHELL_INTERPRETERS = Set.of(
@@ -42,9 +43,23 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
             "-v", "--v"
     );
 
+    private static final Set<String> ENV_OPTS_WITH_VALUE = Set.of(
+            "-u", "-C", "-a", "-P", "--unset", "--chdir", "--argv0"
+    );
+
     private static final Set<String> WRAPPER_OPTS_WITH_VALUE = Set.of(
-            "-u", "--unset", "-C", "--chdir", "-n", "--adjustment", "-c", "-p", "-k", "-s", "--signal",
-            "--kill-after", "-I", "-L", "-P", "-d", "--delimiter", "-a", "--arg-file"
+            "-u", "--unset", "-C", "--chdir", "-a", "--arg-file", "--argv0",
+            "-n", "--adjustment", "-c", "--cpu-list", "-p", "--pid",
+            "-k", "-s", "--signal", "--kill-after",
+            "-i", "-o", "-e", "--input", "--output", "--error",
+            "-f", "--format",
+            "-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline",
+            "-I", "-L", "-E", "-d", "--delimiter", "--max-lines", "--max-args",
+            "--max-procs", "--max-chars", "--process-slot-var"
+    );
+
+    private static final Set<String> SUBSHELL_LONG_OPTS_WITH_VALUE = Set.of(
+            "--rcfile", "--init-file"
     );
 
     public record VoiceStreamEvent(
@@ -79,144 +94,41 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
     }
 
     /**
-     * Strips 7-bit/C1 ANSI OSC/CSI/DCS/APC/PM/SOS escape sequences, C0/C1/DEL control chars,
-     * Unicode format (Cf) chars, lone UTF-16 surrogates, em-dash (U+2014), and trailing
-     * synthetic TinyASR "..." ellipsis in strictly O(n) time.
+     * Strips 7-bit/C1 ANSI OSC/CSI/DCS/APC/PM/SOS escape sequences, VT500 CAN/SUB and ESC/C1
+     * re-entry, C0/C1/DEL control chars, Unicode format (Cf) and Tag chars, lone UTF-16 surrogates,
+     * em-dash (U+2014), and trailing synthetic TinyASR "..." ellipsis in strictly O(n) time.
      */
     public static String sanitizeTranscript(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(raw.length());
-        int n = raw.length();
-        int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                i = skipEscSequence(raw, i, n);
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsiBody(raw, i + 1, n);
-                continue;
-            }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequenceBody(raw, i + 1, n, c == '\u009D');
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < n && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
-                    if (Character.getType(cp) != Character.FORMAT) {
-                        sb.append(c).append(raw.charAt(i + 1));
-                    }
-                    i += 2;
-                } else {
-                    i++;
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                i++;
-                continue;
-            }
-            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)
-                    || c == '\u2014' || c == '\u2028' || c == '\u2029'
-                    || Character.getType(c) == Character.FORMAT) {
-                i++;
-                continue;
-            }
-            sb.append(c);
-            i++;
-        }
-
+        String cleaned = TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_STRIP_ZWJ
+                        | TerminalHudTextSanitizer.FLAG_STRIP_EM_DASH);
         int start = 0;
-        int end = sb.length();
-        while (start < end && isTrimWhitespace(sb.charAt(start))) {
+        int end = cleaned.length();
+        while (start < end && isTrimWhitespace(cleaned.charAt(start))) {
             start++;
         }
         while (end > start) {
-            while (end > start && isTrimWhitespace(sb.charAt(end - 1))) {
+            while (end > start && isTrimWhitespace(cleaned.charAt(end - 1))) {
                 end--;
             }
             if (end - start >= 3
-                    && sb.charAt(end - 1) == '.'
-                    && sb.charAt(end - 2) == '.'
-                    && sb.charAt(end - 3) == '.') {
+                    && cleaned.charAt(end - 1) == '.'
+                    && cleaned.charAt(end - 2) == '.'
+                    && cleaned.charAt(end - 3) == '.') {
                 end -= 3;
                 continue;
             }
             break;
         }
-        return sb.substring(start, end);
+        return cleaned.substring(start, end);
     }
 
     private static boolean isTrimWhitespace(char c) {
         return Character.isWhitespace(c) || Character.isSpaceChar(c);
-    }
-
-    private static int skipEscSequence(String s, int escIdx, int n) {
-        int next = escIdx + 1;
-        if (next >= n) {
-            return n;
-        }
-        char cmd = s.charAt(next);
-        if (cmd == '\u001B') {
-            return next;
-        }
-        if (cmd == '[') {
-            return skipCsiBody(s, next + 1, n);
-        }
-        if (cmd == ']') {
-            return skipStringSequenceBody(s, next + 1, n, true);
-        }
-        if (cmd == 'P' || cmd == 'X' || cmd == '^' || cmd == '_') {
-            return skipStringSequenceBody(s, next + 1, n, false);
-        }
-        if (cmd >= 0x20 && cmd <= 0x2F) {
-            int j = next + 1;
-            while (j < n && s.charAt(j) >= 0x20 && s.charAt(j) <= 0x2F) {
-                j++;
-            }
-            if (j < n && s.charAt(j) >= 0x30 && s.charAt(j) <= 0x7E) {
-                return j + 1;
-            }
-            return j;
-        }
-        return next + 1;
-    }
-
-    private static int skipCsiBody(String s, int start, int n) {
-        int j = start;
-        while (j < n) {
-            char ch = s.charAt(j);
-            if (ch >= 0x40 && ch <= 0x7E) {
-                return j + 1;
-            }
-            if (ch < 0x20 || ch == 0x7F || (ch >= 0x80 && ch <= 0x9F)) {
-                return j;
-            }
-            j++;
-        }
-        return n;
-    }
-
-    private static int skipStringSequenceBody(String s, int start, int n, boolean allowBel) {
-        int j = start;
-        while (j < n) {
-            char ch = s.charAt(j);
-            if (allowBel && ch == '\u0007') {
-                return j + 1;
-            }
-            if (ch == '\u009C') {
-                return j + 1;
-            }
-            if (ch == '\u001B' && j + 1 < n && s.charAt(j + 1) == '\\') {
-                return j + 2;
-            }
-            j++;
-        }
-        return n;
     }
 
     public static boolean requiresManualEnterGuard(String sanitizedCommand) {
@@ -226,6 +138,10 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
         String clean = sanitizeTranscript(sanitizedCommand);
         if (clean.isEmpty()) {
             return false;
+        }
+        if (TerminalSessionHybridRagRecall.guardDestructiveCommand(clean, 1.0)
+                == TerminalSessionHybridRagRecall.CragStripStatus.INCORRECT) {
+            return true;
         }
         return inspectShellPayload(clean, 0);
     }
@@ -351,68 +267,110 @@ public final class TerminalTinyAsrVoiceDictationAndEouFrame {
                     String joined = String.join(" ", tokens.subList(idx, n));
                     return inspectShellPayload(joined, depth + 1);
                 }
+                boolean tasksetHasCpuList = false;
                 while (idx < n && tokens.get(idx).startsWith("-")) {
                     String opt = tokens.get(idx);
                     if ("--".equals(opt)) {
                         idx++;
                         break;
                     }
-                    if ("env".equals(cmd) && ("-S".equals(opt) || "--split-string".equals(opt)) && idx + 1 < n) {
-                        if (inspectShellPayload(tokens.get(idx + 1), depth + 1)) {
-                            return true;
+                    if ("env".equals(cmd)) {
+                        if (("-S".equals(opt) || "--split-string".equals(opt)) && idx + 1 < n) {
+                            if (inspectShellPayload(tokens.get(idx + 1), depth + 1)) {
+                                return true;
+                            }
+                            idx += 2;
+                            continue;
                         }
-                        idx += 2;
-                        continue;
-                    }
-                    if ("env".equals(cmd) && opt.startsWith("--split-string=")) {
-                        if (inspectShellPayload(opt.substring("--split-string=".length()), depth + 1)) {
-                            return true;
+                        if (opt.startsWith("--split-string=")) {
+                            if (inspectShellPayload(opt.substring("--split-string=".length()), depth + 1)) {
+                                return true;
+                            }
+                            idx++;
+                            continue;
+                        }
+                        if (!opt.startsWith("--")) {
+                            String unwrapped = TerminalSessionHybridRagRecall.unwrapEnvSplitFlag(opt);
+                            if (unwrapped != null) {
+                                String rest = idx + 1 < n
+                                        ? unwrapped + " " + String.join(" ", tokens.subList(idx + 1, n))
+                                        : unwrapped;
+                                if (inspectShellPayload(rest, depth + 1)) {
+                                    return true;
+                                }
+                                return false;
+                            }
+                        }
+                        if (TerminalSessionHybridRagRecall.isEnvOptionalSignalFlag(opt)) {
+                            idx++;
+                            if (idx < n && TerminalSessionHybridRagRecall.isSignalSpec(tokens.get(idx))) {
+                                idx++;
+                            }
+                            continue;
                         }
                         idx++;
+                        if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, ENV_OPTS_WITH_VALUE)
+                                && idx < n) {
+                            idx++;
+                        }
                         continue;
                     }
+                    if ("taskset".equals(cmd) && TerminalSessionHybridRagRecall.isTasksetCpuListFlag(opt)) {
+                        tasksetHasCpuList = true;
+                    }
                     idx++;
-                    if (WRAPPER_OPTS_WITH_VALUE.contains(opt) && !opt.contains("=") && idx < n) {
+                    if (TerminalSessionHybridRagRecall.optionTakesSeparateArg(opt, WRAPPER_OPTS_WITH_VALUE)
+                            && idx < n) {
                         idx++;
                     }
                 }
                 if ("timeout".equals(cmd) && idx < n) {
                     idx++; // Consume duration operand before wrapped command.
+                } else if ("chrt".equals(cmd) && idx < n
+                        && TerminalSessionHybridRagRecall.isAsciiDigits(tokens.get(idx))) {
+                    idx++; // Consume priority operand before wrapped command.
+                } else if ("taskset".equals(cmd) && !tasksetHasCpuList && idx < n
+                        && TerminalSessionHybridRagRecall.isHexMask(tokens.get(idx))) {
+                    idx++; // Consume hex affinity mask before wrapped command.
                 }
                 continue;
             }
             if (SUBSHELL_INTERPRETERS.contains(cmd)) {
-                for (int j = idx + 1; j < n; j++) {
-                    String arg = tokens.get(j);
-                    if (isShellCommandFlag(arg)) {
-                        int k = j + 1;
-                        if (k < n && "--".equals(tokens.get(k))) {
-                            k++;
+                int j = idx + 1;
+                boolean foundC = false;
+                while (j < n
+                        && (tokens.get(j).startsWith("-")
+                                || (tokens.get(j).startsWith("+") && tokens.get(j).length() > 1))) {
+                    String arg = tokens.get(j++);
+                    if ("--".equals(arg) || "-".equals(arg)) {
+                        break;
+                    }
+                    if (arg.startsWith("--")) {
+                        if (SUBSHELL_LONG_OPTS_WITH_VALUE.contains(arg) && j < n) {
+                            j++;
                         }
-                        if (k < n && inspectShellPayload(tokens.get(k), depth + 1)) {
-                            return true;
+                        continue;
+                    }
+                    int extraArgs = 0;
+                    for (int k = 1; k < arg.length(); k++) {
+                        char ch = arg.charAt(k);
+                        if (ch == 'c' && arg.charAt(0) == '-') {
+                            foundC = true;
+                        } else if (ch == 'o' || ch == 'O') {
+                            extraArgs++;
                         }
                     }
+                    while (extraArgs > 0 && j < n) {
+                        j++;
+                        extraArgs--;
+                    }
+                }
+                if (foundC && j < n) {
+                    return inspectShellPayload(tokens.get(j), depth + 1);
                 }
                 return false;
             }
             return false;
-        }
-        return false;
-    }
-
-    private static boolean isShellCommandFlag(String arg) {
-        if (arg == null || arg.length() < 2 || arg.charAt(0) != '-' || arg.startsWith("--")) {
-            return false;
-        }
-        for (int i = 1; i < arg.length(); i++) {
-            char ch = arg.charAt(i);
-            if (!Character.isLetter(ch)) {
-                return false;
-            }
-            if (ch == 'c') {
-                return true;
-            }
         }
         return false;
     }

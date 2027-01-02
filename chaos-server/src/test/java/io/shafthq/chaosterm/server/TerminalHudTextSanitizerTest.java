@@ -4,7 +4,11 @@ package io.shafthq.chaosterm.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.shafthq.chaosterm.server.design.TerminalUnslopHudAndChromeGuardFrame;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 import org.testng.annotations.Test;
 
 public final class TerminalHudTextSanitizerTest {
@@ -202,6 +206,80 @@ public final class TerminalHudTextSanitizerTest {
                 "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", badge, 1, 10);
         assertThat(Character.isHighSurrogate(hudEmoji.charAt(hudEmoji.length() - 1))).isFalse();
         assertThat(hudEmoji.length()).isLessThanOrEqualTo(10);
+
+        // 31-39 (#440 & #441): Remaining 8 HUD classes + TerminalTinyAsrVoiceDictationAndEouFrame
+        String escReentry = "\u001B]0;title\u001B[31mPAYLOAD";
+        String dcsReentry = "\u001BPdcs\u001B[31mPAYLOAD";
+
+        assertCleanedWithPayload(AgentTrajectoryEvalHudFrame.stripAnsiAndOsc52(combined));
+        assertThat(AgentTrajectoryEvalHudFrame.stripAnsiAndOsc52(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(AgentTrajectoryEvalHudFrame.stripAnsiAndOsc52(escReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(ByteCapEvidencePreviewFrame.stripAnsiAndOsc52(combined));
+        assertThat(ByteCapEvidencePreviewFrame.stripAnsiAndOsc52(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(ByteCapEvidencePreviewFrame.stripAnsiAndOsc52(escReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(combined, false));
+        assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(DCS_SUB, false)).isEqualTo("PAYLOAD");
+        assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(escReentry, false)).isEqualTo("PAYLOAD");
+
+        DashboardLiveRunPocketHudFrame liveHud = new DashboardLiveRunPocketHudFrame();
+        liveHud.applyEvent(1, "TEST_COMPLETED", "FAILED", OSC_CAN);
+        assertThat(liveHud.renderLine(80)).contains("fp=PAYLOAD").doesNotContain("title");
+        liveHud.applyEvent(2, "TEST_COMPLETED", "FAILED", DCS_SUB);
+        assertThat(liveHud.renderLine(80)).contains("fp=PAYLOAD").doesNotContain("dcs");
+        liveHud.applyEvent(3, "TEST_COMPLETED", "FAILED", escReentry);
+        assertThat(liveHud.renderLine(80)).contains("fp=PAYLOAD").doesNotContain("title");
+
+        assertCleanedWithPayload(DoneGateVerdictHudFrame.stripAnsiAndOsc52(combined));
+        assertThat(DoneGateVerdictHudFrame.stripAnsiAndOsc52(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(DoneGateVerdictHudFrame.stripAnsiAndOsc52(escReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(ModelLifecycleAndEvalDeltaFrame.stripAnsiAndOsc52(combined));
+        assertThat(ModelLifecycleAndEvalDeltaFrame.stripAnsiAndOsc52(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(ModelLifecycleAndEvalDeltaFrame.stripAnsiAndOsc52(escReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(OntologyRcaHypothesisHudInspector.stripAnsiAndControls(combined));
+        assertThat(OntologyRcaHypothesisHudInspector.stripAnsiAndControls(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(OntologyRcaHypothesisHudInspector.stripAnsiAndControls(escReentry)).isEqualTo("PAYLOAD");
+        assertThat(OntologyRcaHypothesisHudInspector.stripAnsiAndControls(dcsReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(VrCinemaCompanionStreamFrame.stripAnsiAndOsc52(combined));
+        assertThat(VrCinemaCompanionStreamFrame.stripAnsiAndOsc52(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(VrCinemaCompanionStreamFrame.stripAnsiAndOsc52(escReentry)).isEqualTo("PAYLOAD");
+
+        assertCleanedWithPayload(TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(combined));
+        assertThat(TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(DCS_SUB)).isEqualTo("PAYLOAD");
+        assertThat(TerminalTinyAsrVoiceDictationAndEouFrame.sanitizeTranscript(escReentry)).isEqualTo("PAYLOAD");
+    }
+
+    @Test
+    public void noOtherChaosServerClassDuplicatesAdHocOscOrDcsScanners() throws IOException {
+        Path serverSrc = Files.exists(Path.of("chaos-server/src/main/java/io/shafthq/chaosterm/server"))
+                ? Path.of("chaos-server/src/main/java/io/shafthq/chaosterm/server")
+                : Path.of("src/main/java/io/shafthq/chaosterm/server");
+        try (Stream<Path> walk = Files.walk(serverSrc)) {
+            List<String> offenders = walk
+                    .filter(p -> p.toString().endsWith(".java"))
+                    .filter(p -> !p.getFileName().toString().equals("TerminalHudTextSanitizer.java"))
+                    .filter(p -> {
+                        try {
+                            String src = Files.readString(p);
+                            return src.contains("skipStringSequence")
+                                    || src.contains("skipOsc")
+                                    || src.contains("consumeStringSequence")
+                                    || src.contains("skipControlStringBody")
+                                    || src.contains("skipStringTerminated");
+                        } catch (IOException e) {
+                            throw new RuntimeException(e);
+                        }
+                    })
+                    .map(p -> p.getFileName().toString())
+                    .toList();
+            assertThat(offenders)
+                    .as("No chaos-server class outside TerminalHudTextSanitizer may duplicate OSC/DCS scanners")
+                    .isEmpty();
+        }
     }
 
     private static void assertCleanedWithPayload(String out) {

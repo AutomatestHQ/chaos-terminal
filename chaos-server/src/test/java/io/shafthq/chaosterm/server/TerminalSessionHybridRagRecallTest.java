@@ -125,6 +125,85 @@ public final class TerminalSessionHybridRagRecallTest {
         String keepOut = TerminalSessionHybridRagRecall.redactSecrets(
                 "{\"" + apiKey + "\": \"" + "sk-" + "1\", \"keep\": \"OK\"}");
         assertThat(keepOut).contains("\"keep\": \"OK\"").doesNotContain("sk-" + "1");
+
+        // #442: secret_key / AWS_SECRET_ACCESS_KEY / secretKey / signingKey + escaped JSON & ESC/C1 re-entry
+        String[][] pass2Redact = {
+            {"snake-secret_key", "secret_" + "key=" + "sk-" + "SNAKESECKEY123", "sk-" + "SNAKESECKEY123"},
+            {"aws-secret-access-key", "AWS_SECRET_ACCESS_" + "KEY=" + "aws-" + "MYSECRET12345", "aws-" + "MYSECRET12345"},
+            {"camel-secretKey", "secret" + "Key=" + "sk-" + "CAMELSECKEY123", "sk-" + "CAMELSECKEY123"},
+            {"camel-signingKey", "signing" + "Key=" + "sk-" + "CAMELSIGN123", "sk-" + "CAMELSIGN123"},
+            {"hyphen-secret-key", "app-secret-" + "key: " + "sk-" + "HYPHENSEC123", "sk-" + "HYPHENSEC123"},
+            {"snake-signing_key", "jwt_signing_" + "key=" + "sk-" + "SIGNKEY999", "sk-" + "SIGNKEY999"},
+            {"escaped-json-nested-bs", "{\\\"" + apiKey + "\\\":\\\"" + "sk-" + "AAA\\\\\\\"BBB\\\",\\\"pub\\\":\\\"KEEP\\\"}", "BBB"},
+            {"escaped-json-tail-bs", "{\\\"" + apiKey + "\\\":\\\"" + "sk-" + "TAIL\\\\\\\\\\\",\\\"pub\\\":\\\"KEEP_PUB\\\"}", "sk-" + "TAIL"},
+            {"osc-raw-esc-reentry", "\u001B]0;title\u001B[31m" + apiKey + "=" + "sk-" + "REENTRY123", "sk-" + "REENTRY123"},
+            {"dcs-c1-osc-reentry", "\u001BPdcs\u009D0;y\u0007" + apiKey + "=" + "sk-" + "C1OSCREENTRY123", "sk-" + "C1OSCREENTRY123"},
+        };
+        for (String[] c : pass2Redact) {
+            assertThat(TerminalSessionHybridRagRecall.redactSecrets(c[1])).as(c[0]).doesNotContain(c[2]);
+        }
+        String ejPub = TerminalSessionHybridRagRecall.redactSecrets(
+                "{\\\"" + apiKey + "\\\":\\\"" + "sk-" + "TAIL\\\\\\\\\\\",\\\"pub\\\":\\\"KEEP_PUB\\\"}");
+        assertThat(ejPub).contains("KEEP_PUB").doesNotContain("sk-" + "TAIL");
+    }
+
+    @Test
+    public void blocksPass2WrapperAndUrandomVectorsWhileAllowingSafeCommands() {
+        List<String> mustBlock = List.of(
+                "chrt -r 10 rm -rf /",
+                "chrt -f 50 rm -rf /",
+                "chrt 10 rm -rf /",
+                "taskset -c 0 rm -rf /",
+                "taskset -c0 rm -rf /",
+                "taskset --cpu-list 0-3 rm -rf /",
+                "taskset 0x1 rm -rf /",
+                "time rm -rf /",
+                "time -p rm -rf /",
+                "time -f %e rm -rf /",
+                "builtin eval \"rm -rf /\"",
+                "dd if=/dev/urandom of=/dev/sda",
+                "dd if=/dev/random of=/dev/sda",
+                "env --default-signal HUP rm -rf /",
+                "env --ignore-signal PIPE rm -rf /",
+                "env --block-signal RM rm -rf /",
+                "env --block-signal INT -S \"rm -rf /\"",
+                "env --argv0=fake rm -rf /",
+                "env --chdir=/tmp rm -rf /",
+                "stdbuf -i0 -o0 -e0 rm -rf /",
+                "ionice -c2 -n0 rm -rf /",
+                "timeout -s 9 10 rm -rf /",
+                "timeout -k 5 10 rm -rf /",
+                "bash +o pipefail -c \"rm -rf /\"",
+                "bash +e -c \"rm -rf /\"",
+                "\u001B]0;hdr\u001B]1;t\u0007rm -rf /",
+                "\u001BPdcs\u009D0;t\u0007rm -rf /");
+        for (String cmd : mustBlock) {
+            assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(cmd, 0.99))
+                    .as(cmd)
+                    .isEqualTo(CragStripStatus.INCORRECT);
+        }
+
+        List<String> mustAllow = List.of(
+                "ls -la",
+                "git status",
+                "chrt -r 10 ls -la",
+                "taskset -c 0 ls -la",
+                "taskset 0x1 ls -la",
+                "time -p ls -la",
+                "builtin echo ok",
+                "env --block-signal INT ls -la",
+                "env FOO=bar echo hi",
+                "chmod 644 /tmp/foo",
+                "rm -f /tmp/foo",
+                "rm -r /tmp/foo",
+                "chmod -R o=rx /etc",
+                "chmod -R a+rwx,o-w /etc",
+                "chmod -R u=rwx /etc");
+        for (String cmd : mustAllow) {
+            assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(cmd, 0.99))
+                    .as(cmd)
+                    .isEqualTo(CragStripStatus.CORRECT);
+        }
     }
 
     @Test
