@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import select
 import signal
 import socket
 import ssl
@@ -287,17 +288,20 @@ def main():
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
 
+    stdin_fd = sys.stdin.fileno()
     print(f"READY {port}", flush=True)
     try:
         while not stop_flag.is_set():
-            try:
-                client, _addr = srv.accept()
-            except socket.timeout:
-                continue
-            except OSError:
+            readable, _, _ = select.select([srv, stdin_fd], [], [], 0.2)
+            if stdin_fd in readable:
                 break
-            t = threading.Thread(target=handle_client, args=(client, ctx, log_lock, opts["log"]), daemon=True)
-            t.start()
+            if srv in readable:
+                try:
+                    client, _addr = srv.accept()
+                except OSError:
+                    break
+                t = threading.Thread(target=handle_client, args=(client, ctx, log_lock, opts["log"]), daemon=True)
+                t.start()
     except SystemExit:
         pass
     finally:
@@ -305,6 +309,7 @@ def main():
             srv.close()
         except Exception:
             pass
+        os._exit(0)
 
 if __name__ == "__main__":
     main()
@@ -406,6 +411,8 @@ if __name__ == "__main__":
         let port: Int
         let logUrl: URL
         private let scriptUrl: URL
+        private let stopPipe: Pipe
+        private let outPipe: Pipe
 
         init(cert: EphemeralCertBundle, tls12Only: Bool = false) throws {
             self.scriptUrl = cert.dir.appendingPathComponent("ws_server.py")
@@ -420,16 +427,21 @@ if __name__ == "__main__":
                 args.append("--tls12-only")
             }
             proc.arguments = args
+            let inPipe = Pipe()
             let outPipe = Pipe()
+            proc.standardInput = inPipe
             proc.standardOutput = outPipe
             proc.standardError = Pipe()
             try proc.run()
             self.process = proc
+            self.stopPipe = inPipe
+            self.outPipe = outPipe
 
             let readyLine = PipeLineReader(handle: outPipe.fileHandleForReading).readLine()
             guard let line = readyLine, line.hasPrefix("READY "),
                   let parsedPort = Int(line.dropFirst("READY ".count).trimmingCharacters(in: .whitespacesAndNewlines))
             else {
+                try? inPipe.fileHandleForWriting.close()
                 proc.terminate()
                 proc.waitUntilExit()
                 throw NSError(
@@ -466,6 +478,9 @@ if __name__ == "__main__":
             }
             stopped = true
             stopLock.unlock()
+            try? stopPipe.fileHandleForWriting.write(contentsOf: Data("STOP\n".utf8))
+            try? stopPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
             if process.isRunning {
                 process.terminate()
             }
@@ -601,6 +616,7 @@ def main():
             tls_sock.close()
         except Exception:
             pass
+        os._exit(0)
 
 if __name__ == "__main__":
     main()
