@@ -23,13 +23,6 @@ public final class UnslopPassDagPocketHudFormatter {
     private static final int LEGACY_BLUE_RGB = (0x005 << 12) | 0x596;
     private static final String LEGACY_BLUE_HEX = String.format(Locale.ROOT, "%06X", LEGACY_BLUE_RGB);
     private static final Pattern STRICT_HEX = Pattern.compile("^#[0-9A-Fa-f]{6}$");
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     public static final List<String> PASS_DAG = List.of(
             "P0_SUBTRACT",
             "P1_COPY_TRUTH",
@@ -179,20 +172,8 @@ public final class UnslopPassDagPocketHudFormatter {
     }
 
     private static String sanitizeUnbrokenSoftWrap(String raw) {
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char ch = stripped.charAt(i);
-            if (ch == '\r' || ch == '\n') {
-                sb.append(' ');
-                continue;
-            }
-            if (isUnsafeControlOrBidi(ch)) {
-                continue;
-            }
-            sb.append(ch);
-        }
-        return trimTrailingZwj(sb.toString().trim());
+        String cleaned = TerminalHudTextSanitizer.sanitize(raw, TerminalHudTextSanitizer.FLAG_CRLF_TO_SPACE);
+        return trimTrailingZwj(cleaned.trim());
     }
 
     private static String trimTrailingZwj(String text) {
@@ -203,17 +184,4 @@ public final class UnslopPassDagPocketHudFormatter {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200B'
-                || c == '\u200C'
-                || c == '\uFEFF'
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
-    }
 }

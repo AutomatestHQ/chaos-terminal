@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 package io.shafthq.chaosterm.server.design;
 
+import io.shafthq.chaosterm.server.TerminalHudTextSanitizer;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,12 +27,6 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
     private static final int LEGACY_BLUE_RGB = (0x005 << 12) | 0x596;
     private static final String LEGACY_BLUE_HEX = String.format(Locale.ROOT, "%06x", LEGACY_BLUE_RGB);
     private static final Pattern STRICT_HEX = Pattern.compile("^#[0-9A-Fa-f]{6}$");
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
     private static final String[] HYPE = {"revolutionary", "game-changing", "10x your", "unlock the power"};
     private static final String BOX_CHARS = "\u250c\u2510\u2514\u2518\u2500\u2502\u2554\u2557\u255a\u255d\u2550\u2551";
 
@@ -41,26 +37,17 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
+        String stripped = TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES
+                        | TerminalHudTextSanitizer.FLAG_STRIP_STATUS_DINGBATS);
         StringBuilder sb = new StringBuilder(stripped.length());
         int boxCount = 0;
         for (int i = 0; i < stripped.length(); ) {
             int cp = stripped.codePointAt(i);
             int cc = Character.charCount(cp);
-            if (cp == '\n') {
-                sb.append('\n');
-                i += cc;
-                continue;
-            }
-            if (isUnsafeControlOrBidi(cp)
-                    || cp == '\u2728'
-                    || cp == '\u2726'
-                    || cp == '\u2727'
-                    || cp == '\u2B50'
-                    || cp == '\u2705'
-                    || cp == '\u274C'
-                    || cp == '\u26A0'
-                    || (cp >= 0x1F300 && cp <= 0x1FAFF)) {
+            if (cp >= 0x1F300 && cp <= 0x1FAFF) {
                 i += cc;
                 continue;
             }
@@ -153,17 +140,4 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeControlOrBidi(int cp) {
-        return cp < 0x20
-                || cp == 0x7F
-                || (cp >= 0x80 && cp <= 0x9F)
-                || (cp >= 0x202A && cp <= 0x202E)
-                || (cp >= 0x2066 && cp <= 0x2069)
-                || cp == 0x200B
-                || cp == 0x200C
-                || cp == 0xFEFF
-                || cp == 0x2028
-                || cp == 0x2029
-                || cp == 0x061C;
-    }
 }

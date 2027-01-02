@@ -33,66 +33,10 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
 
     /** Strips C0, C1, DEL, CSI, OSC, DCS, APC, PM, SOS, 2-char ESC, BiDi, tag-block, and sparkles in linear time. */
     public static String sanitizeUntrusted(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
-        int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 >= n) {
-                    break;
-                }
-                char next = raw.charAt(i + 1);
-                if (next == '[') {
-                    i = skipCsi(raw, i + 2);
-                } else if (next == ']') {
-                    i = skipStringSequence(raw, i + 2, true);
-                } else if (next == 'P' || next == '_' || next == '^' || next == 'X') {
-                    i = skipStringSequence(raw, i + 2, false);
-                } else {
-                    i = skipEscFinal(raw, i + 1);
-                }
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsi(raw, i + 1);
-                continue;
-            }
-            if (c == '\u009D') {
-                i = skipStringSequence(raw, i + 1, true);
-                continue;
-            }
-            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(raw, i + 1, false);
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < n && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
-                    if (cp < 0xE0000 || cp > 0xE007F) {
-                        out.append(c).append(raw.charAt(i + 1));
-                    }
-                    i += 2;
-                } else {
-                    i++;
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                i++;
-                continue;
-            }
-            if (isForbiddenChar(c)) {
-                i++;
-                continue;
-            }
-            out.append(c);
-            i++;
-        }
-        return out.toString();
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES
+                        | TerminalHudTextSanitizer.FLAG_STRIP_STATUS_DINGBATS);
     }
 
     /** Renders an 8-level Unicode block sparkline for the given series. */
@@ -184,72 +128,6 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         return prefix + line + suffix;
     }
 
-    private static boolean isForbiddenChar(char c) {
-        return c <= 0x1F
-                || (c >= 0x7F && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200B'
-                || c == '\u200C'
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\uFEFF'
-                || c == '\u061C'
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u2728'
-                || c == '\u2726'
-                || c == '\u2727'
-                || c == '\u2B50'
-                || c == '\u2705'
-                || c == '\u274C'
-                || c == '\u26A0';
-    }
-
-    private static int skipCsi(String s, int start) {
-        int n = s.length();
-        for (int i = start; i < n; i++) {
-            char cc = s.charAt(i);
-            if (cc >= 0x40 && cc <= 0x7E) {
-                return i + 1;
-            }
-            if (cc < 0x20 || cc > 0x3F) {
-                return i;
-            }
-        }
-        return n;
-    }
-
-    private static int skipStringSequence(String s, int start, boolean allowBel) {
-        int n = s.length();
-        for (int i = start; i < n; i++) {
-            char sc = s.charAt(i);
-            if ((allowBel && sc == '\u0007') || sc == '\u009C') {
-                return i + 1;
-            }
-            if (sc == '\u001B' && i + 1 < n && s.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-        }
-        return n;
-    }
-
-    private static int skipEscFinal(String s, int start) {
-        int n = s.length();
-        int i = start;
-        while (i < n) {
-            char c = s.charAt(i);
-            if (c >= 0x20 && c <= 0x2F) {
-                i++;
-                continue;
-            }
-            if (c >= 0x30 && c <= 0x7E) {
-                return i + 1;
-            }
-            return i;
-        }
-        return n;
-    }
 
     private static String safePrefix(String s, int maxChars) {
         if (maxChars <= 0 || s.isEmpty()) {

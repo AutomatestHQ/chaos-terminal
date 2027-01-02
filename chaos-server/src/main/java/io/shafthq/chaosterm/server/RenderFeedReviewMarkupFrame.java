@@ -58,8 +58,12 @@ public final class RenderFeedReviewMarkupFrame {
         if (maxChars < 0) {
             throw new IllegalArgumentException("maxChars must be >= 0");
         }
-        String stripped = stripBidiControls(
-                OntologyRcaHypothesisHudInspector.stripAnsiAndControls(Objects.requireNonNull(raw, "raw")))
+        String stripped = TerminalHudTextSanitizer.sanitize(
+                Objects.requireNonNull(raw, "raw"),
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_REPLACE_LONE_SURROGATES)
                 .strip();
         if (maxChars == 0 || stripped.isEmpty()) {
             return "";
@@ -72,22 +76,6 @@ public final class RenderFeedReviewMarkupFrame {
             cut--;
         }
         return stripped.substring(0, cut).stripTrailing();
-    }
-
-    private static String stripBidiControls(String s) {
-        StringBuilder out = null;
-        for (int i = 0; i < s.length(); i++) {
-            char ch = s.charAt(i);
-            if ((ch >= '\u202A' && ch <= '\u202E') || (ch >= '\u2066' && ch <= '\u2069')) {
-                if (out == null) {
-                    out = new StringBuilder(s.length());
-                    out.append(s, 0, i);
-                }
-            } else if (out != null) {
-                out.append(ch);
-            }
-        }
-        return out == null ? s : out.toString();
     }
 
     public static String encodeBoundedJson(
@@ -191,6 +179,7 @@ public final class RenderFeedReviewMarkupFrame {
                 case '\n' -> sb.append("\\n");
                 case '\r' -> sb.append("\\r");
                 case '\t' -> sb.append("\\t");
+                case '\uFFFD' -> sb.append("\\ufffd");
                 default -> {
                     if (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F)) {
                         sb.append(' ');

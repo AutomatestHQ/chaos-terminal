@@ -1,7 +1,6 @@
 package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
-import java.util.regex.Pattern;
 
 /**
  * Caliber v2.1 release-shield and analyzer-budget HUD strip formatter with ANSI/OSC/BiDi
@@ -16,13 +15,6 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrame {
     public static final int MAX_HUD_BYTES = 16_384;
     public static final int MAX_MTLS_FRAME_BYTES = 49_152;
 
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     private ReleaseShieldAndAnalyzerBudgetHudFrame() {
     }
 
@@ -35,19 +27,7 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrame {
      * @return sanitized string
      */
     public static String strip(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        String withoutAnsi = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(withoutAnsi.length());
-        for (int i = 0; i < withoutAnsi.length(); i++) {
-            char c = withoutAnsi.charAt(i);
-            if (isUnsafeControlOrBidi(c)) {
-                continue;
-            }
-            sb.append(c);
-        }
-        return sb.toString();
+        return TerminalHudTextSanitizer.sanitize(raw);
     }
 
     /**
@@ -95,14 +75,4 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrame {
         return frame != null && frame.length <= MAX_MTLS_FRAME_BYTES;
     }
 
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
-    }
 }

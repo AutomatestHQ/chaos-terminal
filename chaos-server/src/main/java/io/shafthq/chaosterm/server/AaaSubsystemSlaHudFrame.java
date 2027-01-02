@@ -18,49 +18,10 @@ public final class AaaSubsystemSlaHudFrame {
     }
 
     public static String sanitizeTerminalControl(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        String stripped = OntologyRcaHypothesisHudInspector.stripAnsiAndControls(raw);
-        StringBuilder out = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
-            if (c == '\r') {
-                continue;
-            }
-            if (c == '\n') {
-                out.append(' ');
-                continue;
-            }
-            if (isBidiOrLineSep(c) || c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < stripped.length() && Character.isLowSurrogate(stripped.charAt(i + 1))) {
-                    out.append(c).append(stripped.charAt(i + 1));
-                    i++;
-                } else {
-                    out.append('\uFFFD');
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                out.append('\uFFFD');
-                continue;
-            }
-            out.append(c);
-        }
-        return out.toString();
-    }
-
-    private static boolean isBidiOrLineSep(char c) {
-        return (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C'
-                || c == '\u2028'
-                || c == '\u2029';
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_LF_TO_SPACE
+                        | TerminalHudTextSanitizer.FLAG_REPLACE_LONE_SURROGATES);
     }
 
     public static String formatFrame(

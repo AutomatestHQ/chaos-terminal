@@ -32,24 +32,40 @@ public final class TerminalSessionHybridRagRecall {
     private static final double BM25_B = 0.75;
 
     private static final Pattern BEARER_PATTERN = Pattern.compile(
-            "(?i)bearer\\s+[A-Za-z0-9._\\-+/=]{12,}");
-    private static final Pattern SECRET_KV_PATTERN = Pattern.compile(
-            "(?i)(api[_-]?key|token|password|passwd)[\"']?\\s*[=:]\\s*"
-                    + "(?:\"(?:\\\\(?:.|\\R|$)|[^\"\\\\])*+(?:\"|$)"
-                    + "|'(?:\\\\(?:.|\\R|$)|[^'\\\\])*+(?:'|$)"
-                    + "|[^\\s\"',}]+)");
+            "(?i)\\bbearer\\s+[A-Za-z0-9._\\-+/=]{8,}");
+    private static final Pattern BASIC_AUTH_PATTERN = Pattern.compile(
+            "(?i)(authorization(?:\\\\?[\"'])?\\s*:\\s*(?:\\\\?[\"'])?\\s*basic)\\s+[A-Za-z0-9._\\-+/=]{6,}");
 
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
-    private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n()]+");
+    private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n()`]+");
     private static final Pattern CHMOD_OCTAL_777 = Pattern.compile("0*[0-7]?777");
-    private static final Pattern CHMOD_SYMBOLIC_ALL_RWX = Pattern.compile("(?i)[augo]*[+=]rwx");
+    private static final Pattern CHMOD_SYMBOLIC_CLAUSE = Pattern.compile("(?i)([augo]*)((?:[+=-][rwxXst]+)+)");
+    private static final Pattern SIGNAL_SPEC_PATTERN = Pattern.compile(
+            "(?:[0-9]{1,2}|(?:SIG)?[A-Z][A-Z0-9+-]{1,15})(?:,(?:[0-9]{1,2}|(?:SIG)?[A-Z][A-Z0-9+-]{1,15}))*");
     private static final Set<String> SUDO_ARG_FLAGS = Set.of(
-            "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U",
-            "--user", "--group", "--host", "--prompt", "--role", "--type");
+            "-u", "-g", "-U", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t",
+            "--user", "--group", "--other-user", "--close-from", "--chdir", "--chroot",
+            "--command-timeout", "--host", "--prompt", "--role", "--type");
     private static final Set<String> ENV_ARG_FLAGS = Set.of(
-            "-u", "-C", "--unset", "--chdir");
-    private static final Set<String> SHELL_NAMES = Set.of("sh", "bash", "dash", "zsh");
+            "-u", "-C", "-a", "-P",
+            "--unset", "--chdir", "--argv0");
+    private static final Set<String> ENV_OPTIONAL_SIGNAL_FLAGS = Set.of(
+            "--block-signal", "--default-signal", "--ignore-signal");
+    private static final Set<String> NICE_ARG_FLAGS = Set.of("-n", "--adjustment");
+    private static final Set<String> IONICE_ARG_FLAGS = Set.of(
+            "-c", "-n", "-p", "-P", "-u", "--class", "--classdata");
+    private static final Set<String> TIMEOUT_ARG_FLAGS = Set.of(
+            "-k", "-s", "--kill-after", "--signal");
+    private static final Set<String> STDBUF_ARG_FLAGS = Set.of(
+            "-i", "-o", "-e", "--input", "--output", "--error");
+    private static final Set<String> XARGS_ARG_FLAGS = Set.of(
+            "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+            "--arg-file", "--delimiter", "--max-lines", "--max-args",
+            "--max-procs", "--max-chars", "--process-slot-var");
+    private static final Set<String> EXEC_ARG_FLAGS = Set.of("-a");
+    private static final Set<String> SHELL_LONG_ARG_FLAGS = Set.of("--rcfile", "--init-file");
+    private static final Set<String> SHELL_NAMES = Set.of("sh", "bash", "dash", "zsh", "ksh", "ash");
 
     private static final Pattern NON_TOKEN_SPLIT = Pattern.compile("[^a-z0-9]+");
 
@@ -107,9 +123,171 @@ public final class TerminalSessionHybridRagRecall {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String sanitized = stripEscapesAndControls(text, true, true);
+        String sanitized = TerminalHudTextSanitizer.sanitizeSecurityText(text);
         String withoutBearer = BEARER_PATTERN.matcher(sanitized).replaceAll("Bearer [REDACTED]");
-        return SECRET_KV_PATTERN.matcher(withoutBearer).replaceAll("$1=[REDACTED]");
+        String withoutBasic = BASIC_AUTH_PATTERN.matcher(withoutBearer).replaceAll("$1 [REDACTED]");
+        return redactSecretKeyValuesLinear(withoutBasic);
+    }
+
+    private static String redactSecretKeyValuesLinear(String input) {
+        int len = input.length();
+        StringBuilder out = null;
+        int copiedUpTo = 0;
+        int i = 0;
+        while (i < len) {
+            if (!isSecretKeyIdentChar(input.charAt(i))) {
+                i++;
+                continue;
+            }
+            int keyStart = i;
+            int keyEnd = i + 1;
+            while (keyEnd < len && isSecretKeyIdentChar(input.charAt(keyEnd))) {
+                keyEnd++;
+            }
+            String matchedKey = extractSensitiveKeySuffix(input, keyStart, keyEnd);
+            if (matchedKey == null) {
+                i = keyEnd;
+                continue;
+            }
+            int pos = consumeOptionalKeyClosingQuote(input, keyStart, keyEnd);
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len || (input.charAt(pos) != '=' && input.charAt(pos) != ':')) {
+                i = keyEnd;
+                continue;
+            }
+            pos++;
+            while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
+                pos++;
+            }
+            if (pos >= len) {
+                break;
+            }
+            int replaceEnd;
+            int quotedEnd = scanQuotedSecretValueEnd(input, pos);
+            if (quotedEnd >= 0) {
+                replaceEnd = quotedEnd;
+            } else {
+                int valEnd = pos;
+                while (valEnd < len && !isUnquotedSecretTerminator(input.charAt(valEnd))) {
+                    valEnd++;
+                }
+                if (valEnd == pos) {
+                    i = pos;
+                    continue;
+                }
+                replaceEnd = valEnd;
+            }
+            if (out == null) {
+                out = new StringBuilder(len);
+            }
+            out.append(input, copiedUpTo, keyStart)
+                    .append(matchedKey)
+                    .append("=[REDACTED]");
+            copiedUpTo = replaceEnd;
+            i = replaceEnd;
+        }
+        if (out == null) {
+            return input;
+        }
+        out.append(input, copiedUpTo, len);
+        return out.toString();
+    }
+
+    private static boolean isSecretKeyIdentChar(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '-';
+    }
+
+    private static String extractSensitiveKeySuffix(String s, int start, int end) {
+        String key = s.substring(start, end);
+        String low = key.toLowerCase(Locale.ROOT);
+        if (low.endsWith("api_key") || low.endsWith("api-key") || low.endsWith("apikey")
+                || low.endsWith("token") || low.endsWith("password") || low.endsWith("passwd")
+                || low.endsWith("secret")
+                || low.endsWith("private_key") || low.endsWith("private-key") || low.endsWith("privatekey")) {
+            return key;
+        }
+        return null;
+    }
+
+    private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {
+        int len = s.length();
+        if (keyEnd + 1 < len && s.charAt(keyEnd) == '\\'
+                && (s.charAt(keyEnd + 1) == '"' || s.charAt(keyEnd + 1) == '\'')) {
+            return keyEnd + 2;
+        }
+        if (keyEnd < len && (s.charAt(keyEnd) == '"' || s.charAt(keyEnd) == '\'')) {
+            return keyEnd + 1;
+        }
+        return keyEnd;
+    }
+
+    private static int scanQuotedSecretValueEnd(String s, int pos) {
+        int len = s.length();
+        if (pos >= len) {
+            return -1;
+        }
+        boolean escapedQuote = false;
+        char quote;
+        int i;
+        if (pos + 1 < len
+                && s.charAt(pos) == '\\'
+                && (s.charAt(pos + 1) == '"' || s.charAt(pos + 1) == '\'')) {
+            escapedQuote = true;
+            quote = s.charAt(pos + 1);
+            i = pos + 2;
+        } else if (s.charAt(pos) == '"' || s.charAt(pos) == '\'') {
+            quote = s.charAt(pos);
+            i = pos + 1;
+        } else {
+            return -1;
+        }
+        while (i < len) {
+            char c = s.charAt(i);
+            if (escapedQuote) {
+                if (c == '\\') {
+                    int bs = 1;
+                    while (i + bs < len && s.charAt(i + bs) == '\\') {
+                        bs++;
+                    }
+                    if (i + bs < len && s.charAt(i + bs) == quote) {
+                        if ((bs & 3) == 1) {
+                            return i + bs + 1;
+                        }
+                        i += bs + 1;
+                        continue;
+                    }
+                    i += bs;
+                    continue;
+                }
+                i++;
+            } else {
+                if (c == '\\') {
+                    i += (i + 1 < len) ? 2 : 1;
+                    continue;
+                }
+                if (c == quote) {
+                    return i + 1;
+                }
+                i++;
+            }
+        }
+        return len;
+    }
+
+    private static boolean isUnquotedSecretTerminator(char c) {
+        return Character.isWhitespace(c)
+                || c == '"'
+                || c == '\''
+                || c == ','
+                || c == '}'
+                || c == ']'
+                || c == ';';
     }
 
     /**
@@ -138,7 +316,7 @@ public final class TerminalSessionHybridRagRecall {
         if (command == null || command.isEmpty()) {
             return false;
         }
-        String cleaned = stripEscapesAndControls(command, true, true);
+        String cleaned = TerminalHudTextSanitizer.sanitizeSecurityText(command);
         StringBuilder norm = new StringBuilder(cleaned.length());
         for (int i = 0; i < cleaned.length(); i++) {
             char c = cleaned.charAt(i);
@@ -198,6 +376,9 @@ public final class TerminalSessionHybridRagRecall {
                         String rest = opt.substring("--split-string=".length());
                         if (!rest.isEmpty()) {
                             tokens[--idx] = rest;
+                            if (rest.startsWith("-")) {
+                                continue;
+                            }
                             break;
                         }
                         continue;
@@ -206,8 +387,17 @@ public final class TerminalSessionHybridRagRecall {
                         String unwrapped = unwrapEnvSplitFlag(opt);
                         if (unwrapped != null) {
                             tokens[--idx] = unwrapped;
+                            if (unwrapped.startsWith("-")) {
+                                continue;
+                            }
                             break;
                         }
+                    }
+                    if (ENV_OPTIONAL_SIGNAL_FLAGS.contains(opt)) {
+                        if (idx < tokens.length && SIGNAL_SPEC_PATTERN.matcher(tokens[idx]).matches()) {
+                            idx++;
+                        }
+                        continue;
                     }
                     if (optionTakesSeparateArg(opt, ENV_ARG_FLAGS) && idx < tokens.length) {
                         idx++;
@@ -215,7 +405,8 @@ public final class TerminalSessionHybridRagRecall {
                 }
                 continue;
             }
-            if ("command".equals(base) || "nohup".equals(base) || "exec".equals(base)) {
+            if ("command".equals(base) || "nohup".equals(base)
+                    || "eval".equals(base) || "setsid".equals(base)) {
                 idx++;
                 while (idx < tokens.length && tokens[idx].startsWith("-")) {
                     String opt = tokens[idx++];
@@ -225,26 +416,59 @@ public final class TerminalSessionHybridRagRecall {
                 }
                 continue;
             }
-            if (SHELL_NAMES.contains(base)) {
-                int scan = idx + 1;
-                boolean foundC = false;
-                while (scan < tokens.length && tokens[scan].startsWith("-")) {
-                    String opt = tokens[scan++];
+            if ("exec".equals(base) || "nice".equals(base) || "ionice".equals(base)
+                    || "stdbuf".equals(base) || "xargs".equals(base) || "timeout".equals(base)) {
+                Set<String> argFlags = switch (base) {
+                    case "exec" -> EXEC_ARG_FLAGS;
+                    case "nice" -> NICE_ARG_FLAGS;
+                    case "ionice" -> IONICE_ARG_FLAGS;
+                    case "stdbuf" -> STDBUF_ARG_FLAGS;
+                    case "xargs" -> XARGS_ARG_FLAGS;
+                    default -> TIMEOUT_ARG_FLAGS;
+                };
+                idx++;
+                while (idx < tokens.length && tokens[idx].startsWith("-")) {
+                    String opt = tokens[idx++];
                     if ("--".equals(opt)) {
                         break;
                     }
-                    if ("-o".equals(opt)) {
-                        if (scan < tokens.length) {
+                    if (optionTakesSeparateArg(opt, argFlags) && idx < tokens.length) {
+                        idx++;
+                    }
+                }
+                if ("timeout".equals(base) && idx < tokens.length) {
+                    idx++;
+                }
+                continue;
+            }
+            if (SHELL_NAMES.contains(base)) {
+                int scan = idx + 1;
+                boolean foundC = false;
+                while (scan < tokens.length
+                        && (tokens[scan].startsWith("-")
+                                || (tokens[scan].startsWith("+") && tokens[scan].length() > 1))) {
+                    String opt = tokens[scan++];
+                    if ("--".equals(opt) || "-".equals(opt)) {
+                        break;
+                    }
+                    if (opt.startsWith("--")) {
+                        if (SHELL_LONG_ARG_FLAGS.contains(opt) && scan < tokens.length) {
                             scan++;
                         }
                         continue;
                     }
-                    if (!opt.startsWith("--") && opt.indexOf('c') >= 1) {
-                        foundC = true;
-                        if (scan < tokens.length && "--".equals(tokens[scan])) {
-                            scan++;
+                    int extraArgs = 0;
+                    for (int j = 1; j < opt.length(); j++) {
+                        char ch = opt.charAt(j);
+                        if (ch == 'c' && opt.charAt(0) == '-') {
+                            foundC = true;
+                        } else if (ch == 'o' || ch == 'O') {
+                            extraArgs++;
                         }
-                        break;
+                    }
+                    while (extraArgs > 0 && scan < tokens.length) {
+                        scan++;
+                        extraArgs--;
                     }
                 }
                 if (foundC) {
@@ -321,7 +545,7 @@ public final class TerminalSessionHybridRagRecall {
                     }
                     continue;
                 }
-                if (CHMOD_OCTAL_777.matcher(tok).matches() || CHMOD_SYMBOLIC_ALL_RWX.matcher(tok).matches()) {
+                if (isWorldWritableChmodMode(tok)) {
                     worldWritable = true;
                 } else if (tok.startsWith("/")) {
                     hasAbsoluteTarget = true;
@@ -350,6 +574,48 @@ public final class TerminalSessionHybridRagRecall {
             return false;
         }
         return false;
+    }
+
+    private static boolean isWorldWritableChmodMode(String tok) {
+        if (CHMOD_OCTAL_777.matcher(tok).matches()) {
+            return true;
+        }
+        boolean worldR = false;
+        boolean worldW = false;
+        boolean worldX = false;
+        for (String clause : tok.split(",", -1)) {
+            var m = CHMOD_SYMBOLIC_CLAUSE.matcher(clause);
+            if (!m.matches()) {
+                continue;
+            }
+            String who = m.group(1).toLowerCase(Locale.ROOT);
+            if (!who.isEmpty() && who.indexOf('a') < 0 && who.indexOf('o') < 0) {
+                continue;
+            }
+            String ops = m.group(2).toLowerCase(Locale.ROOT);
+            char op = '+';
+            for (int k = 0; k < ops.length(); k++) {
+                char c = ops.charAt(k);
+                if (c == '+' || c == '=' || c == '-') {
+                    op = c;
+                    if (op == '=') {
+                        worldR = false;
+                        worldW = false;
+                        worldX = false;
+                    }
+                    continue;
+                }
+                boolean enable = (op != '-');
+                if (c == 'r') {
+                    worldR = enable;
+                } else if (c == 'w') {
+                    worldW = enable;
+                } else if (c == 'x') {
+                    worldX = enable;
+                }
+            }
+        }
+        return worldR && worldW && worldX;
     }
 
     private static boolean optionTakesSeparateArg(String opt, Set<String> argFlags) {
@@ -599,137 +865,7 @@ public final class TerminalSessionHybridRagRecall {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        return stripEscapesAndControls(raw, false, false).trim();
-    }
-
-    private static String stripEscapesAndControls(String input, boolean preserveWhitespace, boolean stripZwj) {
-        int len = input.length();
-        StringBuilder out = new StringBuilder(len);
-        int i = 0;
-        while (i < len) {
-            char c = input.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 >= len) {
-                    break;
-                }
-                char next = input.charAt(i + 1);
-                if (next == '[') {
-                    i = skipCsi(input, i + 2);
-                } else if (next == ']') {
-                    i = skipStringSequence(input, i + 2, true);
-                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(input, i + 2, false);
-                } else {
-                    i = skipEscFinal(input, i + 1);
-                }
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsi(input, i + 1);
-                continue;
-            }
-            if (c == '\u009D') {
-                i = skipStringSequence(input, i + 1, true);
-                continue;
-            }
-            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(input, i + 1, false);
-                continue;
-            }
-            if (preserveWhitespace && (c == '\t' || c == '\n' || c == '\r')) {
-                out.append(c);
-                i++;
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(input.charAt(i + 1))) {
-                    int cp = Character.toCodePoint(c, input.charAt(i + 1));
-                    if (cp < 0xE0000 || cp > 0xE007F) {
-                        out.append(c).append(input.charAt(i + 1));
-                    }
-                    i += 2;
-                } else {
-                    i++;
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                i++;
-                continue;
-            }
-            if (isUnsafeControlOrBidi(c) || (stripZwj && c == '\u200D')) {
-                i++;
-                continue;
-            }
-            out.append(c);
-            i++;
-        }
-        return out.toString();
-    }
-
-    private static int skipCsi(String s, int i) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (c >= 0x40 && c <= 0x7E) {
-                return i + 1;
-            }
-            if (c < 0x20 || c > 0x3F) {
-                return i;
-            }
-            i++;
-        }
-        return len;
-    }
-
-    private static int skipStringSequence(String s, int i, boolean allowBel) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (allowBel && c == '\u0007') {
-                return i + 1;
-            }
-            if (c == '\u009C' || c == '\u0018' || c == '\u001A') {
-                return i + 1;
-            }
-            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            i++;
-        }
-        return len;
-    }
-
-    private static int skipEscFinal(String s, int i) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (c >= 0x20 && c <= 0x2F) {
-                i++;
-                continue;
-            }
-            if (c >= 0x30 && c <= 0x7E) {
-                return i + 1;
-            }
-            return i;
-        }
-        return len;
-    }
-
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u200B'
-                || c == '\u200C'
-                || c == '\uFEFF'
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C';
+        return TerminalHudTextSanitizer.sanitize(raw).trim();
     }
 
     private static String safePrefix(String text, int maxLen) {

@@ -140,116 +140,12 @@ public final class McpInterruptCheckpointAndBreakerHudFrame {
         if (raw == null || raw.isEmpty()) {
             return "-";
         }
-        int len = raw.length();
-        StringBuilder sb = new StringBuilder(len);
-        int i = 0;
-        while (i < len) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 >= len) {
-                    break;
-                }
-                char next = raw.charAt(i + 1);
-                if (next == '[') {
-                    i = skipCsi(raw, i + 2);
-                } else if (next == ']') {
-                    i = skipStringSequence(raw, i + 2, true);
-                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(raw, i + 2, false);
-                } else {
-                    i = skipEscFinal(raw, i + 1);
-                }
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsi(raw, i + 1);
-                continue;
-            }
-            if (c == '\u009D') {
-                i = skipStringSequence(raw, i + 1, true);
-                continue;
-            }
-            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(raw, i + 1, false);
-                continue;
-            }
-            if (c == '\r' || c == '\n') {
-                sb.append(' ');
-                i++;
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
-                    if (cp < 0xE0000 || cp > 0xE007F) {
-                        sb.append(c).append(raw.charAt(i + 1));
-                    }
-                    i += 2;
-                } else {
-                    i++;
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                i++;
-                continue;
-            }
-            if (!isUnsafeOrDingbat(c)) {
-                sb.append(c);
-            }
-            i++;
-        }
-        String cleaned = sb.toString().trim();
+        String cleaned = TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_CRLF_TO_SPACE
+                        | TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES
+                        | TerminalHudTextSanitizer.FLAG_STRIP_STATUS_DINGBATS).trim();
         return cleaned.isEmpty() ? "-" : cleaned;
-    }
-
-    private static int skipCsi(String s, int i) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (c >= 0x40 && c <= 0x7E) {
-                return i + 1;
-            }
-            if (c < 0x20 || c > 0x3F) {
-                return i;
-            }
-            i++;
-        }
-        return len;
-    }
-
-    private static int skipStringSequence(String s, int i, boolean allowBel) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (allowBel && c == '\u0007') {
-                return i + 1;
-            }
-            if (c == '\u009C') {
-                return i + 1;
-            }
-            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            i++;
-        }
-        return len;
-    }
-
-    private static int skipEscFinal(String s, int i) {
-        int len = s.length();
-        while (i < len) {
-            char c = s.charAt(i);
-            if (c >= 0x20 && c <= 0x2F) {
-                i++;
-                continue;
-            }
-            if (c >= 0x30 && c <= 0x7E) {
-                return i + 1;
-            }
-            return i;
-        }
-        return len;
     }
 
     private static String trimTrailingBoundary(String text) {
@@ -265,24 +161,4 @@ public final class McpInterruptCheckpointAndBreakerHudFrame {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeOrDingbat(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || c == '\u061C'
-                || c == '\u200B'
-                || c == '\u200C'
-                || c == '\u200E'
-                || c == '\u200F'
-                || (c >= '\u2028' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\uFEFF'
-                || c == '\u2728'
-                || c == '\u2726'
-                || c == '\u2727'
-                || c == '\u2B50'
-                || c == '\u2705'
-                || c == '\u274C'
-                || c == '\u26A0';
-    }
 }

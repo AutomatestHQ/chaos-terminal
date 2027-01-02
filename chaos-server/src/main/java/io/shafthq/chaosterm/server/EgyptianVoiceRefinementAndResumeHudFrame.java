@@ -1,7 +1,6 @@
 package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
-import java.util.regex.Pattern;
 
 /**
  * Bounded DEC-2026 synchronized HUD frame for Egyptian voice refinement jobs.
@@ -15,13 +14,6 @@ public final class EgyptianVoiceRefinementAndResumeHudFrame {
     public static final String DEC_SYNC_END = "\u001B[?2026l";
 
     private static final String DEFAULT_DIALECT = "arz";
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     private EgyptianVoiceRefinementAndResumeHudFrame() {
     }
 
@@ -76,7 +68,7 @@ public final class EgyptianVoiceRefinementAndResumeHudFrame {
         }
         String body = frame.substring(DEC_SYNC_START.length(), frame.length() - DEC_SYNC_END.length());
         for (int i = 0; i < body.length(); i++) {
-            if (isUnsafeControlOrBidi(body.charAt(i))) {
+            if (TerminalHudTextSanitizer.isUnsafeControlOrInvisible(body.charAt(i), false)) {
                 return false;
             }
         }
@@ -87,26 +79,15 @@ public final class EgyptianVoiceRefinementAndResumeHudFrame {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
+        String stripped = TerminalHudTextSanitizer.sanitize(raw);
         StringBuilder sb = new StringBuilder(stripped.length());
         for (int i = 0; i < stripped.length(); i++) {
             char c = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(c) || c == '[' || c == ']') {
+            if (c == '[' || c == ']') {
                 continue;
             }
             sb.append(c);
         }
         return sb.toString().trim();
-    }
-
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
     }
 }

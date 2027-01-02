@@ -4,7 +4,6 @@ package io.shafthq.chaosterm.server;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Pure JDK 17 DEC-2026 synchronized ?1049h-safe HUD strip formatter for VR console soak sessions.
@@ -28,13 +27,6 @@ public final class ConsoleRecompVrSoakHudFormatter {
 
     private static final int LEGACY_BLUE_RGB = (0x005 << 12) | 0x596;
     private static final Set<String> VALID_MODES = Set.of("HOST_RELAY", "ANDROID_VD");
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     private ConsoleRecompVrSoakHudFormatter() {
     }
 
@@ -73,20 +65,8 @@ public final class ConsoleRecompVrSoakHudFormatter {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char ch = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(ch)
-                    || ch == '\u2728'
-                    || ch == '\u2726'
-                    || ch == '\u2727'
-                    || ch == '\u2B50') {
-                continue;
-            }
-            sb.append(ch);
-        }
-        return sb.toString().trim();
+        return TerminalHudTextSanitizer.sanitize(
+                raw, TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES).trim();
     }
 
     private static String clampLine(String line, int width) {
@@ -213,14 +193,4 @@ public final class ConsoleRecompVrSoakHudFormatter {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
-    }
 }
