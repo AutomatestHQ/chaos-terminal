@@ -83,7 +83,10 @@ public class OcrReviewDigestFrameExporterTest {
             {"r2-curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
             {"r2-json-header-set-cookie", "{\"header\": \"Set-Cookie: sid=abc12345; HttpOnly\", \"status\": 200}", "{\"header\": \"Set-Cookie: [REDACTED_SECRET]\", \"status\": 200}"},
             {"r2-curl-dquote-auth-esc", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + "\"", "curl -H \"Authorization: Bearer [REDACTED_SECRET]\""},
-            {"r2-nested-single-bearer", "{\"a\":\"'Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED_SECRET]\",\"b\":\"safe\"}"}
+            {"r2-nested-single-bearer", "{\"a\":\"'Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED_SECRET]\",\"b\":\"safe\"}"},
+            {"r3-empty-json-auth-space", "{\"header\": \"Authorization: \", \"next\": \"safe\"}", "{\"header\": \"Authorization: \", \"next\": \"safe\"}"},
+            {"r3-cookie-esc-inner-quote", "curl -H \"Cookie: \\\"sid=abc12345\\\"; secret=xyz999\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"r3-json-auth-bearer-ws-tail", "{\"msg\": \"Authorization: Bearer " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Authorization: Bearer [REDACTED_SECRET] failed\"}"}
         };
         for (String[] v : vectors) {
             String out = OcrReviewDigestFrameExporter.scrubSecrets(v[1]);

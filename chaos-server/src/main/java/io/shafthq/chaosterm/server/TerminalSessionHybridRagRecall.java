@@ -155,7 +155,8 @@ public final class TerminalSessionHybridRagRecall {
                 i = keyEnd;
                 continue;
             }
-            int pos = consumeOptionalKeyClosingQuote(input, keyStart, keyEnd);
+            int afterKeyQuote = consumeOptionalKeyClosingQuote(input, keyStart, keyEnd);
+            int pos = afterKeyQuote;
             while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
                 pos++;
             }
@@ -169,6 +170,10 @@ public final class TerminalSessionHybridRagRecall {
             }
             if (pos >= len) {
                 break;
+            }
+            if (afterKeyQuote == keyEnd && isMatchingOuterClosingQuote(input, keyStart, pos)) {
+                i = pos;
+                continue;
             }
             if (input.startsWith("[REDACTED]", pos)
                     && (pos + 10 == len || isUnquotedSecretTerminator(input.charAt(pos + 10)))) {
@@ -234,6 +239,31 @@ public final class TerminalSessionHybridRagRecall {
             return key;
         }
         return null;
+    }
+
+    private static boolean isMatchingOuterClosingQuote(String s, int keyStart, int valPos) {
+        if (keyStart <= 0) {
+            return false;
+        }
+        char prev = s.charAt(keyStart - 1);
+        if (prev != '"' && prev != '\'') {
+            return false;
+        }
+        int bs = 0;
+        int k = keyStart - 2;
+        while (k >= 0 && s.charAt(k) == '\\') {
+            bs++;
+            k--;
+        }
+        if (bs == 0) {
+            return s.charAt(valPos) == prev;
+        }
+        if ((bs & 3) == 1) {
+            return valPos + 1 < s.length()
+                    && s.charAt(valPos) == '\\'
+                    && s.charAt(valPos + 1) == prev;
+        }
+        return false;
     }
 
     private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {

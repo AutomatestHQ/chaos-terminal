@@ -416,7 +416,26 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"r2-json-header-auth-esc-tail", "{\"header\": \"Authorization: Bearer " + sk + "\\\"" + tail + "\", \"ok\": true}", "{\"header\": \"Authorization: Bearer [KEY]\", \"ok\": true}"},
             {"r2-curl-dquote-xapikey-esc-tail", "curl -H \"X-API-Key: " + sk + "\\\"" + tail + "\" https://api.example.com/v1", "curl -H \"X-API-Key: [KEY]\" https://api.example.com/v1"},
             {"r2-curl-dquote-digest-esc-quotes", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [KEY]\" https://api.example.com/v1"},
-            {"r2-curl-squote-dpop-esc-tail", "curl -H 'Authorization: DPoP " + sk + "\\'" + tail + "' https://api.example.com/v1", "curl -H 'Authorization: DPoP [KEY]' https://api.example.com/v1"}
+            {"r2-curl-squote-dpop-esc-tail", "curl -H 'Authorization: DPoP " + sk + "\\'" + tail + "' https://api.example.com/v1", "curl -H 'Authorization: DPoP [KEY]' https://api.example.com/v1"},
+            // R3 P1-1: empty quoted headers + escaped inner quote inside outer quoted header
+            {"r3-empty-json-auth-space", "{\"header\": \"Authorization: \", \"next\": \"safe\"}", "{\"header\": \"Authorization: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-auth-nospace", "{\"header\":\"Authorization:\",\"next\":\"safe\"}", "{\"header\":\"Authorization:\",\"next\":\"safe\"}"},
+            {"r3-empty-esc-json-auth", "{\\\"header\\\":\\\"Authorization: \\\",\\\"next\\\":\\\"safe\\\"}", "{\\\"header\\\":\\\"Authorization: \\\",\\\"next\\\":\\\"safe\\\"}"},
+            {"r3-empty-curl-cookie-nospace", "curl -H \"Cookie:\" https://api.example.com/v1", "curl -H \"Cookie:\" https://api.example.com/v1"},
+            {"r3-empty-curl-cookie-space", "curl -H \"Cookie: \" https://api.example.com/v1", "curl -H \"Cookie: \" https://api.example.com/v1"},
+            {"r3-empty-curl-squote-cookie", "curl -H 'Cookie: ' -X POST https://api.example.com/v1", "curl -H 'Cookie: ' -X POST https://api.example.com/v1"},
+            {"r3-empty-json-cookie", "{\"header\": \"Cookie: \", \"next\": \"safe\"}", "{\"header\": \"Cookie: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-set-cookie", "{\"header\": \"Set-Cookie: \", \"next\": \"safe\"}", "{\"header\": \"Set-Cookie: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-xapikey", "{\"header\":\"X-API-Key: \",\"next\":\"safe\"}", "{\"header\":\"X-API-Key: \",\"next\":\"safe\"}"},
+            {"r3-cookie-esc-inner-quote", "curl -H \"Cookie: \\\"sid=abc12345\\\"; secret=xyz999\" https://api.example.com/v1", "curl -H \"Cookie: [KEY]\" https://api.example.com/v1"},
+            // R3 P2-1: multi-word quoted string with escaped quote tail before horizontal whitespace
+            {"r3-json-bare-bearer-ws-tail", "{\"msg\": \"Bearer " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Bearer [KEY] failed\"}"},
+            {"r3-json-auth-bearer-ws-tail", "{\"msg\": \"Authorization: Bearer " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Authorization: Bearer [KEY] failed\"}"},
+            {"r3-json-auth-dpop-ws-tail", "{\"msg\": \"Authorization: DPoP " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"Authorization: DPoP [KEY] failed\"}"},
+            {"r3-json-xapikey-ws-tail", "{\"msg\": \"X-API-Key: " + sk + "\\\"" + tail + " failed\"}", "{\"msg\": \"X-API-Key: [KEY] failed\"}"},
+            {"r3-curl-dquote-auth-ws-tail", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + " \"", "curl -H \"Authorization: Bearer [KEY] \""},
+            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + " extra'", "curl -H 'Authorization: Bearer [KEY] extra'"},
+            {"r3-esc-json-bare-bearer-ws-tail", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + " failed\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY] failed\\\"}"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
@@ -477,6 +496,18 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
                 .isEqualTo(ws100Out);
         Assertions.assertThat(ms100)
                 .as("100k authorization whitespace payload must stay < 50ms (was %d ms)", ms100)
+                .isLessThan(50L);
+
+        // R3 P2-1 O(n) stress: 50k repeated unclosed-quote whitespace breaks must stay < 50ms
+        String unclosedWs50k = " 'Bearer " + sk + " ".repeat(8) + "x".repeat(4);
+        String stress50k = unclosedWs50k.repeat(1_600);
+        LinearSecretScrubber.scrubSecretsWithTags(stress50k, "[JWT]", "[TOK]", "[KEY]");
+        long tUnclosed = System.nanoTime();
+        String unclosedOut = LinearSecretScrubber.scrubSecretsWithTags(stress50k, "[JWT]", "[TOK]", "[KEY]");
+        long msUnclosed = (System.nanoTime() - tUnclosed) / 1_000_000L;
+        Assertions.assertThat(unclosedOut).doesNotContain("99887766").contains("[KEY]");
+        Assertions.assertThat(msUnclosed)
+                .as("50k repeated unclosed-quote whitespace stress must stay < 50ms (was %d ms)", msUnclosed)
                 .isLessThan(50L);
     }
 

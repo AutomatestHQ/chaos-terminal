@@ -223,7 +223,24 @@ public final class TerminalSessionHybridRagRecallTest {
             {"r2-curl-dquote-auth-esc", "curl -H \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + "\"", "curl -H \"Authorization: Bearer [REDACTED]\""},
             {"r2-curl-squote-auth-esc", "curl -H 'Authorization: Bearer " + sk444 + "\\'" + tail444 + "'", "curl -H 'Authorization: Bearer [REDACTED]'"},
             {"r2-json-header-auth-esc", "{\"header\": \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + "\"}", "{\"header\": \"Authorization: Bearer [REDACTED]\"}"},
-            {"r2-curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED]\" https://api.example.com/v1"}
+            {"r2-curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED]\" https://api.example.com/v1"},
+            // R3 P1-1 & P2-1 regressions
+            {"r3-empty-json-auth-space", "{\"header\": \"Authorization: \", \"next\": \"safe\"}", "{\"header\": \"Authorization: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-auth-nospace", "{\"header\":\"Authorization:\",\"next\":\"safe\"}", "{\"header\":\"Authorization:\",\"next\":\"safe\"}"},
+            {"r3-empty-esc-json-auth", "{\\\"header\\\":\\\"Authorization: \\\",\\\"next\\\":\\\"safe\\\"}", "{\\\"header\\\":\\\"Authorization: \\\",\\\"next\\\":\\\"safe\\\"}"},
+            {"r3-empty-curl-cookie", "curl -H \"Cookie:\" https://api.example.com/v1", "curl -H \"Cookie:\" https://api.example.com/v1"},
+            {"r3-empty-curl-cookie-space", "curl -H \"Cookie: \" https://api.example.com/v1", "curl -H \"Cookie: \" https://api.example.com/v1"},
+            {"r3-empty-curl-squote-cookie", "curl -H 'Cookie: ' -X POST https://api.example.com/v1", "curl -H 'Cookie: ' -X POST https://api.example.com/v1"},
+            {"r3-empty-json-cookie", "{\"header\": \"Cookie: \", \"next\": \"safe\"}", "{\"header\": \"Cookie: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-set-cookie", "{\"header\": \"Set-Cookie: \", \"next\": \"safe\"}", "{\"header\": \"Set-Cookie: \", \"next\": \"safe\"}"},
+            {"r3-empty-json-xapikey", "{\"header\":\"X-API-Key: \",\"next\":\"safe\"}", "{\"header\":\"X-API-Key: \",\"next\":\"safe\"}"},
+            {"r3-cookie-esc-inner-quote", "curl -H \"Cookie: \\\"sid=abc12345\\\"; secret=xyz999\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1"},
+            {"r3-json-bare-bearer-ws-tail", "{\"msg\": \"Bearer " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"Bearer [REDACTED] failed\"}"},
+            {"r3-json-auth-bearer-ws-tail", "{\"msg\": \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"Authorization: Bearer [REDACTED] failed\"}"},
+            {"r3-json-auth-dpop-ws-tail", "{\"msg\": \"Authorization: DPoP " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"Authorization: DPoP [REDACTED] failed\"}"},
+            {"r3-json-xapikey-ws-tail", "{\"msg\": \"X-API-Key: " + sk444 + "\\\"" + tail444 + " failed\"}", "{\"msg\": \"X-API-Key: [REDACTED] failed\"}"},
+            {"r3-curl-dquote-auth-ws-tail", "curl -H \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + " \"", "curl -H \"Authorization: Bearer [REDACTED] \""},
+            {"r3-curl-squote-auth-ws-tail", "curl -H 'Authorization: Bearer " + sk444 + "\\'" + tail444 + " extra'", "curl -H 'Authorization: Bearer [REDACTED] extra'"}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
