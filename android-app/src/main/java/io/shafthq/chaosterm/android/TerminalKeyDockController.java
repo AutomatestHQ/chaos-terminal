@@ -153,6 +153,28 @@ final class TerminalKeyDockController {
         }
 
         default void onEmergencyStopRequested() {}
+
+        default void onComposerCaretActiveChanged(boolean active) {}
+    }
+
+    static final int PRIMARY_STRIP_FADING_EDGE_DP = 8;
+    static final int PRIMARY_STRIP_END_PADDING_DP = 12;
+
+    /** Returns {@code 1f} only when more scrollable chips exist beyond the edge, else {@code 0f}. */
+    static float computeFadingEdgeStrength(boolean canScrollInDirection) {
+        return canScrollInDirection ? 1f : 0f;
+    }
+
+    /**
+     * Ensures at most one active primary cursor on screen: the line-composer caret is shown only
+     * when focused in line mode with either the IME open or non-empty draft text.
+     */
+    static boolean shouldShowComposerCaret(
+            boolean rawInputMode, boolean imeVisible, boolean hasDraftText, boolean hasFocus) {
+        if (rawInputMode || !hasFocus) {
+            return false;
+        }
+        return imeVisible || hasDraftText;
     }
 
     static final int MAX_COMMAND_HISTORY =
@@ -877,6 +899,7 @@ final class TerminalKeyDockController {
         commandEditText.setOnFocusChangeListener(
                 (v, hasFocus) -> {
                     syncComposerBubbleStroke();
+                    syncComposerCaretVisibility();
                     syncComposerResponsiveLayout(lastComposerScreenWidthDp);
                 });
 
@@ -896,6 +919,7 @@ final class TerminalKeyDockController {
                     public void afterTextChanged(Editable s) {
                         if (!rawInputMode) {
                             boolean hasDraft = s != null && s.length() > 0;
+                            syncComposerCaretVisibility();
                             if (hasDraft != lastHadDraftText) {
                                 syncComposerResponsiveLayout(lastComposerScreenWidthDp);
                             }
@@ -1166,16 +1190,34 @@ final class TerminalKeyDockController {
         strip.addView(imeToggleBtn, imeLp);
 
         // Center Scrollable Primary Keys (expands to full-width flex row on >= 640dp desktop/landscape)
-        primaryKeyStripScroll = new HorizontalScrollView(activity);
+        primaryKeyStripScroll =
+                new HorizontalScrollView(activity) {
+                    @Override
+                    protected float getLeftFadingEdgeStrength() {
+                        return computeFadingEdgeStrength(canScrollHorizontally(-1));
+                    }
+
+                    @Override
+                    protected float getRightFadingEdgeStrength() {
+                        return computeFadingEdgeStrength(canScrollHorizontally(1));
+                    }
+
+                    @Override
+                    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+                        super.onScrollChanged(l, t, oldl, oldt);
+                        invalidate();
+                    }
+                };
         primaryKeyStripScroll.setHorizontalScrollBarEnabled(false);
         primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(true);
-        primaryKeyStripScroll.setFadingEdgeLength(dp(16));
+        primaryKeyStripScroll.setFadingEdgeLength(dp(PRIMARY_STRIP_FADING_EDGE_DP));
         primaryKeyStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         primaryKeyStripScroll.setBackgroundColor(0x00000000);
         primaryKeyStripScroll.setFillViewport(true);
         primaryKeyStripScroll.setClipChildren(true);
         primaryKeyStripScroll.setClipToPadding(false);
-        primaryKeyStripScroll.setPadding(0, 0, dp(6), 0);
+        primaryKeyStripScroll.setPadding(
+                dp(PRIMARY_STRIP_END_PADDING_DP), 0, dp(PRIMARY_STRIP_END_PADDING_DP), 0);
         primaryKeyStripRow = new LinearLayout(activity);
         primaryKeyStripRow.setOrientation(LinearLayout.HORIZONTAL);
         primaryKeyStripRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1915,9 +1957,34 @@ final class TerminalKeyDockController {
                         : curPal.modOffBorder);
     }
 
+    private boolean lastComposerCaretActive = false;
+
+    boolean isComposerCaretActive() {
+        return lastComposerCaretActive;
+    }
+
+    void syncComposerCaretVisibility() {
+        if (commandEditText == null) {
+            return;
+        }
+        Editable ed = commandEditText.getText();
+        boolean hasDraftText = ed != null && ed.length() > 0;
+        boolean hasFocus = commandEditText.hasFocus();
+        boolean active =
+                shouldShowComposerCaret(rawInputMode, imeVisible, hasDraftText, hasFocus);
+        commandEditText.setCursorVisible(active);
+        if (active != lastComposerCaretActive) {
+            lastComposerCaretActive = active;
+            if (host != null) {
+                host.onComposerCaretActiveChanged(active);
+            }
+        }
+    }
+
     void updateImeToggleUi(boolean visible) {
         this.imeVisible = visible;
         syncComposerBubbleStroke();
+        syncComposerCaretVisibility();
         syncComposerResponsiveLayout(lastComposerScreenWidthDp);
         ThemePalette pal = host.currentPalette();
         float density = activity.getResources().getDisplayMetrics().density;
@@ -3036,7 +3103,6 @@ final class TerminalKeyDockController {
             commandEditText.setVerticalScrollBarEnabled(true);
             commandEditText.setVisibility(View.VISIBLE);
             commandEditText.setAlpha(1f);
-            commandEditText.setCursorVisible(true);
             commandEditText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             commandEditText.setMinLines(1);
             commandEditText.setMaxLines(LINE_COMPOSER_MAX_LINES);
@@ -3054,6 +3120,7 @@ final class TerminalKeyDockController {
             syncComposerBubbleStroke();
         }
 
+        syncComposerCaretVisibility();
         lastImeSuppressCompose = !(rawInputMode || modMachine.hasAnyActive());
         syncImeInputTypeForModeAndModifiers();
         refreshAttachmentTrayUi();
@@ -3080,6 +3147,7 @@ final class TerminalKeyDockController {
         }
         boolean isLocalSession = LocalDeviceShellSession.isLocalSessionId(host.activeSessionId());
         if (lastHasAttachments != (count > 0) || lastIsLocalSession != isLocalSession) {
+            syncComposerCaretVisibility();
             syncComposerResponsiveLayout(lastComposerScreenWidthDp);
         }
         composerAttachmentTrayRow.removeAllViews();

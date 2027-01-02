@@ -3,7 +3,7 @@
 ## Core & ADRs
 - [AGENTS](../AGENTS.md), [ARCH](../ARCHITECTURE.md), [README](../README.md), [SECURITY](../SECURITY.md), [GLOSSARY](../GLOSSARY.md), [llms](../llms.txt)
 - [Setup](setup/AGENTIC-SETUP-PROMPT.md), [Signing](SIGNING_AND_RELEASE.md), [Pairing](CONFIGURABLE-PAIRING-PLAN.md), [SKILL](../skills/chaos-terminal/SKILL.md)
-- [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md)
+- [ADR-001](ADR-001-defense-in-depth-mtls-and-mac-binding.md), [ADR-002](ADR-002-oidc-pkce-native-auth.md), [ADR-003](ADR-003-posix-pty-and-tmux-live-multiplexer.md), [ADR-MOB-004/005](ADR-MOBILE-PORTRAIT-CURSOR-AND-VIEWPORT.md)
 
 ## Governance
 - [facts](governance/canonical-facts.json), [budget](governance/always-loaded-budget.json), [codeql](governance/codeql-suppressions.json)

@@ -93,6 +93,7 @@ jobs:
             scripts/test_mobile_tap_task_reel_dispatcher.py \
             scripts/terminal_micro_motion_and_a11y_gate.py \
             scripts/test_terminal_micro_motion_and_a11y_gate.py \
+            scripts/check_mobile_portrait_ergonomics_gate.py \
             scripts/ci/check_caliber_v21_terminal_ux.py \
             scripts/test_check_caliber_v21_terminal_ux.py \
             scripts/ci/check_xtool_ios_bundle.py \
@@ -125,6 +126,7 @@ jobs:
           python scripts/test_mobile_mic_voice_cleaner_probe.py
           python scripts/test_mobile_tap_task_reel_dispatcher.py
           python scripts/test_terminal_micro_motion_and_a11y_gate.py
+          python scripts/check_mobile_portrait_ergonomics_gate.py
           python scripts/test_check_caliber_v21_terminal_ux.py
           python scripts/ci/check_caliber_v21_terminal_ux.py
           python scripts/test_check_xtool_ios_bundle.py

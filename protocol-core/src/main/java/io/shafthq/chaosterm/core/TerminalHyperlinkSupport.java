@@ -382,44 +382,178 @@ public final class TerminalHyperlinkSupport {
         return true;
     }
 
+    public static final int MAX_URL_WRAP_ROWS = 6;
+
     public static UrlHit findHttpUrlAcrossWrap(java.util.List<String> lines, int row1Based, int col1Based) {
-        if (lines == null || row1Based < 1 || row1Based > lines.size()) {
+        return findHttpUrlAcrossWrap(lines, row1Based, col1Based, null);
+    }
+
+    /**
+     * Resolves an {@code http(s)} URL that may soft-wrap across up to {@link #MAX_URL_WRAP_ROWS}
+     * contiguous rows (e.g. 69-column portrait mobile grids). When {@code isRowSoftWrappedToNext}
+     * is provided, adjacency strictly honors explicit soft-wrap flags for 0-based row indices;
+     * otherwise a conservative edge-token heuristic (supporting pure 40-hex SHA middle rows) avoids
+     * false-joining unrelated short lines.
+     */
+    public static UrlHit findHttpUrlAcrossWrap(
+            java.util.List<String> lines,
+            int row1Based,
+            int col1Based,
+            java.util.function.IntPredicate isRowSoftWrappedToNext) {
+        if (lines == null || row1Based < 1 || row1Based > lines.size() || col1Based < 1) {
             return null;
         }
-        String line = lines.get(row1Based - 1);
-        if (row1Based > 1) {
-            String prev = lines.get(row1Based - 2);
-            boolean canJoinPrev =
-                    prev != null
-                            && line != null
-                            && !prev.isEmpty()
-                            && !line.isEmpty()
-                            && !Character.isWhitespace(prev.charAt(prev.length() - 1))
-                            && !Character.isWhitespace(line.charAt(0));
-            if (canJoinPrev) {
-                String joined = prev + line;
-                UrlHit wrapped = findHttpUrlAt(joined, prev.length() + col1Based);
-                if (wrapped != null && wrapped.startCol0() < prev.length()) {
-                    return wrapped;
+        int targetIdx = row1Based - 1;
+        String current = lines.get(targetIdx);
+        if (current == null || current.isEmpty()) {
+            return null;
+        }
+        int clampedCol1 = Math.min(current.length(), col1Based);
+        int clampedCol0 = clampedCol1 - 1;
+
+        int startRow = targetIdx;
+        if (!hasWhitespaceBefore(current, clampedCol0)) {
+            while (startRow > 0
+                    && (targetIdx - startRow + 1) < MAX_URL_WRAP_ROWS
+                    && canJoinWrappedUrlRows(lines, startRow - 1, isRowSoftWrappedToNext)) {
+                startRow--;
+                String rowText = lines.get(startRow);
+                if (rowText != null && containsAnyWhitespace(rowText)) {
+                    break;
                 }
             }
         }
-        boolean canJoin =
-                line != null
-                        && !line.isEmpty()
-                        && row1Based < lines.size()
-                        && lines.get(row1Based) != null
-                        && !lines.get(row1Based).isEmpty()
-                        && !Character.isWhitespace(line.charAt(line.length() - 1))
-                        && !Character.isWhitespace(lines.get(row1Based).charAt(0));
-        if (canJoin) {
-            String joined = line + lines.get(row1Based);
-            UrlHit wrapped = findHttpUrlAt(joined, col1Based);
-            if (wrapped != null && wrapped.endCol0() > line.length()) {
-                return wrapped;
+        int endRow = targetIdx;
+        if (!hasWhitespaceFrom(current, clampedCol0)) {
+            while (endRow + 1 < lines.size()
+                    && (endRow - startRow + 1) < MAX_URL_WRAP_ROWS
+                    && canJoinWrappedUrlRows(lines, endRow, isRowSoftWrappedToNext)) {
+                endRow++;
+                String rowText = lines.get(endRow);
+                if (rowText != null && containsAnyWhitespace(rowText)) {
+                    break;
+                }
             }
         }
-        return findHttpUrlAt(line, col1Based);
+        if (startRow == endRow) {
+            return findHttpUrlAt(current, col1Based);
+        }
+        StringBuilder joined = new StringBuilder();
+        int targetOffset = 0;
+        for (int r = startRow; r <= endRow; r++) {
+            String rowText = lines.get(r);
+            if (rowText == null) {
+                rowText = "";
+            }
+            if (r == targetIdx) {
+                targetOffset = joined.length();
+            }
+            joined.append(rowText);
+        }
+        int joinedCol1Based = targetOffset + clampedCol1;
+        UrlHit joinedHit = findHttpUrlAt(joined.toString(), joinedCol1Based);
+        if (joinedHit != null) {
+            return joinedHit;
+        }
+        return findHttpUrlAt(current, col1Based);
+    }
+
+    private static boolean hasWhitespaceBefore(String s, int col0) {
+        int limit = Math.min(col0, s.length());
+        for (int i = 0; i < limit; i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasWhitespaceFrom(String s, int col0) {
+        for (int i = Math.max(0, col0); i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsAnyWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStandaloneProseWord(String token) {
+        if (token.length() < 2) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (first < 'A' || first > 'Z') {
+            return false;
+        }
+        int end = token.length();
+        char last = token.charAt(end - 1);
+        boolean hasSentencePunct =
+                last == '.' || last == '!' || last == '?' || last == ':' || last == ';';
+        if (!hasSentencePunct) {
+            return false;
+        }
+        end--;
+        if (end < 2) {
+            return false;
+        }
+        for (int i = 1; i < end; i++) {
+            char c = token.charAt(i);
+            if (c < 'a' || c > 'z') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean canJoinWrappedUrlRows(
+            java.util.List<String> lines,
+            int upperRowIdx,
+            java.util.function.IntPredicate isRowSoftWrappedToNext) {
+        String upper = lines.get(upperRowIdx);
+        String lower = lines.get(upperRowIdx + 1);
+        if (upper == null || lower == null || upper.isEmpty() || lower.isEmpty()) {
+            return false;
+        }
+        if (Character.isWhitespace(upper.charAt(upper.length() - 1))
+                || Character.isWhitespace(lower.charAt(0))) {
+            return false;
+        }
+        if (isRowSoftWrappedToNext != null) {
+            return isRowSoftWrappedToNext.test(upperRowIdx);
+        }
+        int ws = 0;
+        while (ws < lower.length() && !Character.isWhitespace(lower.charAt(ws))) {
+            ws++;
+        }
+        String firstToken = lower.substring(0, ws);
+        String lowerFirst = firstToken.toLowerCase(Locale.ROOT);
+        if (lowerFirst.startsWith("http://") || lowerFirst.startsWith("https://")) {
+            return false;
+        }
+        if (isStandaloneProseWord(firstToken)) {
+            return false;
+        }
+        int lastWs = upper.length() - 1;
+        while (lastWs >= 0 && !Character.isWhitespace(upper.charAt(lastWs))) {
+            lastWs--;
+        }
+        String tailToken = upper.substring(lastWs + 1);
+        for (int i = 0; i < tailToken.length(); i++) {
+            char c = tailToken.charAt(i);
+            if (c <= 0x20 || c >= 0x7F) {
+                return false;
+            }
+        }
+        return upper.length() >= 16 && !tailToken.isEmpty();
     }
 
     public static UrlHit findHttpUrlAt(String line, int col1Based) {

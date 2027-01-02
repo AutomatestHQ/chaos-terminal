@@ -287,9 +287,11 @@ public final class LocalShellUiAndFileStageTest {
         String keyDock = readAndroidMainSource("TerminalKeyDockController.java");
         assertThat(keyDock)
                 .contains("primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(true);")
-                .contains("primaryKeyStripScroll.setFadingEdgeLength(dp(16));")
+                .contains("primaryKeyStripScroll.setFadingEdgeLength(dp(PRIMARY_STRIP_FADING_EDGE_DP));")
                 .contains("primaryKeyStripScroll.setClipToPadding(false);")
-                .contains("primaryKeyStripScroll.setPadding(0, 0, dp(6), 0);")
+                .contains("dp(PRIMARY_STRIP_END_PADDING_DP), 0, dp(PRIMARY_STRIP_END_PADDING_DP), 0")
+                .contains("computeFadingEdgeStrength(canScrollHorizontally(-1))")
+                .contains("computeFadingEdgeStrength(canScrollHorizontally(1))")
                 .contains("primaryStripDivider.setBackgroundColor(pal.divider);")
                 .contains(
                         "boolean isLocalSession = LocalDeviceShellSession.isLocalSessionId(host.activeSessionId());")

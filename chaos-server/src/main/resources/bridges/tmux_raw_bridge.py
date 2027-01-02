@@ -673,6 +673,58 @@ def ensure_tmux_truecolor_env(target):
         pass
 
 
+def ensure_tmux_truecolor_overrides(target=None):
+    """Enable 24-bit RGB passthrough in tmux server options idempotently without SIGWINCH."""
+    del target
+    for opt_name, opt_val, marker in (
+        ("terminal-overrides", ",*:Tc", "*:Tc"),
+        ("terminal-features", ",*:RGB", "*:RGB"),
+    ):
+        try:
+            cur = subprocess.run(
+                tmux_cmd("show-options", "-sv", opt_name),
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+            )
+            existing = (getattr(cur, "stdout", "") or "")
+            if getattr(cur, "returncode", 1) == 0 and marker in existing:
+                continue
+            subprocess.run(
+                tmux_cmd("set-option", "-sa", opt_name, opt_val),
+                capture_output=True,
+                timeout=0.5,
+            )
+        except Exception:
+            pass
+
+
+def is_pane_colorterm_stale(target):
+    """Return True if a live tmux pane PID predates COLORTERM=truecolor, False if set, None if unknown."""
+    try:
+        res = subprocess.run(
+            tmux_cmd("display-message", "-p", "-t", target, "#{pane_pid}"),
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+        )
+        raw_pid = (getattr(res, "stdout", "") or "").strip()
+        if getattr(res, "returncode", 1) != 0 or not raw_pid.isdigit():
+            return None
+        pid_val = int(raw_pid)
+        if pid_val <= 0:
+            return None
+        env_path = f"/proc/{pid_val}/environ"
+        with open(env_path, "rb") as fh:
+            entries = fh.read().split(b"\x00")
+        for entry in entries:
+            if entry == b"COLORTERM=truecolor":
+                return False
+        return True
+    except Exception:
+        return None
+
+
 def ensure_tmux_window_size_latest(target):
     """Pin window-size=latest on the tmux target so multi-client viewers are not shrink-clamped."""
     try:
@@ -686,6 +738,7 @@ def ensure_tmux_window_size_latest(target):
 
 
 ensure_tmux_truecolor_env(tmux_target)
+ensure_tmux_truecolor_overrides(tmux_target)
 ensure_tmux_window_size_latest(tmux_target)
 if _shutdown_sig[0] != 0:
     try:

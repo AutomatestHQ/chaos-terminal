@@ -137,4 +137,123 @@ public final class TerminalHyperlinkSupportTest {
         Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/tmp/safe\u200B/a.log", 5)).isNull();
         Assertions.assertThat(TerminalHyperlinkSupport.findPosixPathAt("/a", 1)).isNull();
     }
+
+    @Test
+    public void multiRowWrappedGithubRawUrlsResolveAcrossThreeFourAndFiveRows() {
+        String fullUrl =
+                "https://raw.githubusercontent.com/AutomatestHQ/chaos-engine/bd400ddd8552f2f292d144d6a94429365a999f5f/installer/bootstrap.py?download=1&token=caliber-v2";
+        java.util.List<String> threeRows =
+                java.util.List.of(
+                        "operator@workstation:~$ curl -fsSL " + fullUrl.substring(0, 32),
+                        fullUrl.substring(32, 101),
+                        fullUrl.substring(101) + " | sh");
+        for (int row = 1; row <= 3; row++) {
+            int probeCol = (row == 1) ? 42 : 5;
+            TerminalHyperlinkSupport.UrlHit explicitHit =
+                    TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                            threeRows, row, probeCol, r -> r == 0 || r == 1);
+            Assertions.assertThat(explicitHit).as("explicit3 row=" + row).isNotNull();
+            Assertions.assertThat(explicitHit.uri()).isEqualTo(fullUrl);
+            TerminalHyperlinkSupport.UrlHit heuristicHit =
+                    TerminalHyperlinkSupport.findHttpUrlAcrossWrap(threeRows, row, probeCol);
+            Assertions.assertThat(heuristicHit).as("heuristic3 row=" + row).isNotNull();
+            Assertions.assertThat(heuristicHit.uri()).isEqualTo(fullUrl);
+        }
+
+        java.util.List<String> fourRows =
+                java.util.List.of(
+                        "curl -fsSL " + fullUrl.substring(0, 30),
+                        fullUrl.substring(30, 72),
+                        fullUrl.substring(72, 114),
+                        fullUrl.substring(114) + " | sh");
+        TerminalHyperlinkSupport.UrlHit fourExplicit =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(fourRows, 2, 12, r -> r < 3);
+        Assertions.assertThat(fourExplicit).isNotNull();
+        Assertions.assertThat(fourExplicit.uri()).isEqualTo(fullUrl);
+        TerminalHyperlinkSupport.UrlHit fourHeuristic =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(fourRows, 4, 8);
+        Assertions.assertThat(fourHeuristic).isNotNull();
+        Assertions.assertThat(fourHeuristic.uri()).isEqualTo(fullUrl);
+
+        java.util.List<String> fiveRows =
+                java.util.List.of(
+                        "curl -fsSL " + fullUrl.substring(0, 25),
+                        fullUrl.substring(25, 61),
+                        fullUrl.substring(61, 97),
+                        fullUrl.substring(97, 133),
+                        fullUrl.substring(133) + " | sh");
+        TerminalHyperlinkSupport.UrlHit fiveExplicit =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(fiveRows, 3, 10, r -> r < 4);
+        Assertions.assertThat(fiveExplicit).isNotNull();
+        Assertions.assertThat(fiveExplicit.uri()).isEqualTo(fullUrl);
+        TerminalHyperlinkSupport.UrlHit hitMid =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(fiveRows, 3, 10);
+        Assertions.assertThat(hitMid).isNotNull();
+        Assertions.assertThat(hitMid.uri()).isEqualTo(fullUrl);
+
+        java.util.List<String> unrelated =
+                java.util.List.of(
+                        "https://docs.automatest.org/install",
+                        "https://github.com/AutomatestHQ/chaos-engine");
+        TerminalHyperlinkSupport.UrlHit firstOnly =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(unrelated, 1, 10, r -> false);
+        Assertions.assertThat(firstOnly).isNotNull();
+        Assertions.assertThat(firstOnly.uri()).isEqualTo("https://docs.automatest.org/install");
+        TerminalHyperlinkSupport.UrlHit firstHeuristic =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(unrelated, 1, 10);
+        Assertions.assertThat(firstHeuristic).isNotNull();
+        Assertions.assertThat(firstHeuristic.uri()).isEqualTo("https://docs.automatest.org/install");
+
+        // Invalid column returns null (matches findHttpUrlAt contract).
+        Assertions.assertThat(
+                        TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                                threeRows, 1, 0, r -> r == 0 || r == 1))
+                .isNull();
+        Assertions.assertThat(TerminalHyperlinkSupport.findHttpUrlAcrossWrap(threeRows, 2, -3))
+                .isNull();
+
+        // Column past end of current row clamps to current row and never spills into next row.
+        java.util.List<String> prefixThenUrl =
+                java.util.List.of(
+                        "prefix-word-without-link:",
+                        "tail https://example.test/next-row");
+        Assertions.assertThat(
+                        TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                                prefixThenUrl, 1, 99, r -> r == 0))
+                .isNull();
+        Assertions.assertThat(
+                        TerminalHyperlinkSupport.findHttpUrlAcrossWrap(prefixThenUrl, 1, 99))
+                .isNull();
+
+        // Heuristic rejects standalone prose sentences and case-insensitive scheme starts.
+        java.util.List<String> urlThenProse =
+                java.util.List.of("See https://example.com/foo", "Done.");
+        TerminalHyperlinkSupport.UrlHit noProseJoin =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(urlThenProse, 1, 10);
+        Assertions.assertThat(noProseJoin).isNotNull();
+        Assertions.assertThat(noProseJoin.uri()).isEqualTo("https://example.com/foo");
+
+        java.util.List<String> upperScheme =
+                java.util.List.of("https://example.com/first", "HTTPS://other.test/second");
+        TerminalHyperlinkSupport.UrlHit noUpperSchemeJoin =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(upperScheme, 1, 8);
+        Assertions.assertThat(noUpperSchemeJoin).isNotNull();
+        Assertions.assertThat(noUpperSchemeJoin.uri()).isEqualTo("https://example.com/first");
+
+        // Upward wrapped prose rows must not starve downward URL continuation rows.
+        java.util.List<String> proseThenWrappedUrl =
+                java.util.List.of(
+                        "wrapped-prose-line-zero-continuous",
+                        "wrapped-prose-line-one-continuous",
+                        "wrapped-prose-line-two-continuous",
+                        "wrapped-prose-line-three-continuous",
+                        "wrapped-prose-line-four-continuous",
+                        "open https://example.com/part1/",
+                        "part2/final-path done");
+        TerminalHyperlinkSupport.UrlHit unstarved =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                        proseThenWrappedUrl, 6, 12, r -> r < 6);
+        Assertions.assertThat(unstarved).isNotNull();
+        Assertions.assertThat(unstarved.uri()).isEqualTo("https://example.com/part1/part2/final-path");
+    }
 }

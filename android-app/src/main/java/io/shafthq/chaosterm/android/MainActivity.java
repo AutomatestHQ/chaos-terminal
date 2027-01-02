@@ -3690,11 +3690,12 @@ public final class MainActivity extends Activity
                 || !coords.inLiveViewport()) {
             return false;
         }
-        List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        List<StyledLine> viewportStyledLines = extractLiveViewportStyledLines(cur);
+        List<String> viewportLines = extractPlainLines(viewportStyledLines);
         if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
             return false;
         }
-        if (activateTerminalHyperlink(cur, viewportLines, coords)) {
+        if (activateTerminalHyperlink(cur, viewportLines, viewportStyledLines, coords)) {
             return true;
         }
         TuiClickableItemResolver.PromptSafetyState safety =
@@ -3733,11 +3734,12 @@ public final class MainActivity extends Activity
                 || !coords.inLiveViewport()) {
             return false;
         }
-        List<String> viewportLines = extractLiveViewportPlainLines(cur);
+        List<StyledLine> viewportStyledLines = extractLiveViewportStyledLines(cur);
+        List<String> viewportLines = extractPlainLines(viewportStyledLines);
         if (!matchesSnapshotRow(viewportLines, coords.screenRow1Based(), line)) {
             return false;
         }
-        if (activateTerminalHyperlink(cur, viewportLines, coords)) {
+        if (activateTerminalHyperlink(cur, viewportLines, viewportStyledLines, coords)) {
             return true;
         }
         TuiClickableItemResolver.PromptSafetyState safety =
@@ -3792,15 +3794,27 @@ public final class MainActivity extends Activity
     private boolean activateTerminalHyperlink(
             TerminalSessionModel cur,
             List<String> viewportLines,
+            List<StyledLine> viewportStyledLines,
             ViewportMetricsCalculator.TapCoordinates coords) {
         if (cur == null || coords == null) {
             return false;
         }
         String uri = cur.buffer().hyperlinkUriAt(coords.screenRow1Based(), coords.col1Based());
         if (uri == null || uri.isEmpty()) {
+            java.util.function.IntPredicate softWrapPredicate =
+                    viewportStyledLines != null
+                            ? r ->
+                                    r >= 0
+                                            && r < viewportStyledLines.size()
+                                            && viewportStyledLines.get(r) != null
+                                            && viewportStyledLines.get(r).softWrapped()
+                            : null;
             TerminalHyperlinkSupport.UrlHit hit =
                     TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
-                            viewportLines, coords.screenRow1Based(), coords.col1Based());
+                            viewportLines,
+                            coords.screenRow1Based(),
+                            coords.col1Based(),
+                            softWrapPredicate);
             uri = hit == null ? "" : hit.uri();
         }
         TerminalHyperlinkSupport.LinkPreview preview =
@@ -3933,13 +3947,21 @@ public final class MainActivity extends Activity
         return tappedPlain.equals(livePlain == null ? "" : livePlain);
     }
 
-    private List<String> extractLiveViewportPlainLines(TerminalSessionModel session) {
+    private List<StyledLine> extractLiveViewportStyledLines(TerminalSessionModel session) {
         List<StyledLine> allLines = session.snapshotDisplayLines();
         int ptyRows = Math.max(1, session.buffer().rows());
         int start = Math.max(0, allLines.size() - ptyRows);
-        List<String> out = new ArrayList<>(ptyRows);
+        List<StyledLine> out = new ArrayList<>(Math.max(0, allLines.size() - start));
         for (int i = start; i < allLines.size(); i++) {
-            StyledLine sl = allLines.get(i);
+            out.add(allLines.get(i));
+        }
+        return out;
+    }
+
+    private static List<String> extractPlainLines(List<StyledLine> styledLines) {
+        List<String> out = new ArrayList<>(styledLines.size());
+        for (int i = 0; i < styledLines.size(); i++) {
+            StyledLine sl = styledLines.get(i);
             out.add((sl != null && sl.plainText() != null) ? sl.plainText() : "");
         }
         return out;
@@ -3978,6 +4000,13 @@ public final class MainActivity extends Activity
                         : null;
         if (cur != null) {
             copySheetController.showRenameChatDialog(cur);
+        }
+    }
+
+    @Override
+    public void onComposerCaretActiveChanged(boolean active) {
+        if (terminalAdapter != null) {
+            terminalAdapter.setComposerCaretActive(active);
         }
     }
 
