@@ -206,7 +206,17 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED]", "curl -H \"Cookie: \"[REDACTED_SECRET]"},
             {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[REDACTED]\"", "\"foo!\"X-API-Key: \"[REDACTED_SECRET]\""},
             {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[REDACTED]\"", "\"foo!\"Cookie: \"[REDACTED_SECRET]\""},
-            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\"", "\"foo!\"Authorization: \"Digest [REDACTED_SECRET]\""}
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\"", "\"foo!\"Authorization: \"Digest [REDACTED_SECRET]\""},
+            // R6 P1-1 & P1-2 regressions across HUD & OCR
+            {"r6-dbl-esc-prose-bearer", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer [REDACTED]\\\"}" , "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer [REDACTED_SECRET]\\\"}"} ,
+            {"r6-dbl-esc-quoted-key-bearer", "{\\\"Authorization\\\": \\\\\\\"Bearer myval99887766\\\\\\\"}", "{\\\"Authorization\\\": \\\\\\\"Bearer [REDACTED]}" , "{\\\"Authorization\\\": \\\\\\\"Bearer [REDACTED_SECRET]}"} ,
+            {"r6-bash-mixed-xapikey-ds", "curl -H \"X-API-Key: \"'myval99887766' https://api.example.com/v1", "curl -H \"X-API-Key: \"'[REDACTED]' https://api.example.com/v1", "curl -H \"X-API-Key: \"'[REDACTED_SECRET]' https://api.example.com/v1"},
+            {"r6-bash-mixed-xapikey-sd", "curl -H 'X-API-Key: '\"myval99887766\" https://api.example.com/v1", "curl -H 'X-API-Key: '\"[REDACTED]\" https://api.example.com/v1", "curl -H 'X-API-Key: '\"[REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"r6-bash-mixed-auth-ds", "curl -H \"Authorization: \"'myval99887766' https://api.example.com/v1", "curl -H \"Authorization: \"'[REDACTED]' https://api.example.com/v1", "curl -H \"Authorization: \"'[REDACTED_SECRET]' https://api.example.com/v1"},
+            {"r6-post-space-bearer-quoted", "\"foo \"Bearer \"myval99887766\"", "\"foo \"Bearer \"[REDACTED]\"", "\"foo \"Bearer \"[REDACTED_SECRET]\""},
+            {"r6-bash-mixed-bearer-ds", "curl -H \"Bearer \"'myval99887766'", "curl -H \"Bearer \"'[REDACTED]'", "curl -H \"Bearer \"'[REDACTED_SECRET]'"},
+            {"r6-bash-same-xapikey-dd", "curl -H \"X-API-Key: \"\"myval99887766\"", "curl -H \"X-API-Key: \"\"[REDACTED]\"", "curl -H \"X-API-Key: \"\"[REDACTED_SECRET]\""},
+            {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[REDACTED]\"", "curl -H \"Cookie: \"\"[REDACTED_SECRET]\""}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);

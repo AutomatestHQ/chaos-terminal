@@ -171,36 +171,53 @@ public final class TerminalSessionHybridRagRecall {
             if (pos >= len) {
                 break;
             }
-            if (afterKeyQuote == keyEnd && isMatchingOuterClosingQuote(input, keyStart, pos)) {
-                i = pos;
-                continue;
-            }
             if (input.startsWith("[REDACTED]", pos)
-                    && (pos + 10 == len || isUnquotedSecretTerminator(input.charAt(pos + 10)))) {
+                    && (pos + 10 == len
+                            || isUnquotedSecretTerminator(input.charAt(pos + 10))
+                            || isClosingQuoteRightBoundary(input, pos + 10, len))) {
                 i = pos + 10;
                 continue;
             }
             int replaceEnd;
-            int quotedEnd = scanQuotedSecretValueEnd(input, pos);
-            if (quotedEnd >= 0) {
-                replaceEnd = quotedEnd;
-            } else {
-                int valEnd = pos;
-                while (valEnd < len) {
-                    if (input.startsWith("[REDACTED]", valEnd)) {
-                        valEnd += 10;
-                        continue;
-                    }
-                    if (isUnquotedSecretTerminator(input.charAt(valEnd))) {
-                        break;
-                    }
-                    valEnd++;
-                }
-                if (valEnd == pos) {
+            boolean unquotedKey = (afterKeyQuote == keyEnd);
+            int qm = detectKvQuoteMode(input, pos, len);
+            if (unquotedKey && qm != 0) {
+                int afterQ = pos + kvQuoteAdvance(qm);
+                if (isClosingQuoteRightBoundary(input, afterQ, len)) {
                     i = pos;
                     continue;
                 }
-                replaceEnd = valEnd;
+                if (input.startsWith("[REDACTED]", afterQ)
+                        && (afterQ + 10 == len
+                                || isUnquotedSecretTerminator(input.charAt(afterQ + 10))
+                                || isClosingQuoteRightBoundary(input, afterQ + 10, len))) {
+                    i = afterQ + 10;
+                    continue;
+                }
+                int nextQm = detectKvQuoteMode(input, afterQ, len);
+                if (nextQm != 0) {
+                    int afterNextQ = afterQ + kvQuoteAdvance(nextQm);
+                    if (isClosingQuoteRightBoundary(input, afterNextQ, len)) {
+                        i = pos;
+                        continue;
+                    }
+                    replaceEnd = scanAmbiguousQuotedOrUnquotedSecretEnd(
+                            input, afterQ, afterNextQ, nextQm);
+                } else {
+                    replaceEnd = scanAmbiguousQuotedOrUnquotedSecretEnd(input, pos, afterQ, qm);
+                }
+            } else {
+                int quotedEnd = scanQuotedSecretValueEnd(input, pos);
+                if (quotedEnd >= 0) {
+                    replaceEnd = quotedEnd;
+                } else {
+                    int valEnd = scanUnquotedSecretValueEnd(input, pos);
+                    if (valEnd == pos) {
+                        i = pos;
+                        continue;
+                    }
+                    replaceEnd = valEnd;
+                }
             }
             if (out == null) {
                 out = new StringBuilder(len);
@@ -241,43 +258,80 @@ public final class TerminalSessionHybridRagRecall {
         return null;
     }
 
-    private static boolean isMatchingOuterClosingQuote(String s, int keyStart, int valPos) {
-        int len = s.length();
-        if (keyStart <= 0 || valPos >= len) {
-            return false;
+    private static int detectKvQuoteMode(String s, int pos, int len) {
+        if (pos >= len) {
+            return 0;
         }
-        char prev = s.charAt(keyStart - 1);
-        if (prev != '"' && prev != '\'') {
-            return false;
+        char c = s.charAt(pos);
+        if (c == '"') {
+            return 1;
         }
-        int bs = 0;
-        int k = keyStart - 2;
-        while (k >= 0 && s.charAt(k) == '\\') {
-            bs++;
-            k--;
+        if (c == '\'') {
+            return 2;
         }
-        if (bs >= 2 && (bs & 1) == 0) {
-            return false;
-        }
-        if (k >= 0) {
-            char b = s.charAt(k);
-            boolean isWhitelistedDelimiter = b <= ' '
-                    || b == ':' || b == '=' || b == ',' || b == ';'
-                    || b == '(' || b == '[' || b == '{' || b == '<'
-                    || b == '|' || b == '&';
-            boolean isEscapedWs = (b == 'n' || b == 'r' || b == 't') && hasOddPrecedingBackslashes(s, k);
-            if (!isWhitelistedDelimiter && !isEscapedWs) {
-                return false;
+        if (c == '\\' && pos + 1 < len) {
+            char next = s.charAt(pos + 1);
+            if (next == '"') {
+                return 3;
+            }
+            if (next == '\'') {
+                return 4;
             }
         }
-        if (bs == 0) {
-            return s.charAt(valPos) == prev && isClosingQuoteRightBoundary(s, valPos + 1, len);
+        return 0;
+    }
+
+    private static int kvQuoteAdvance(int qm) {
+        return qm == 0 ? 0 : (qm <= 2 ? 1 : 2);
+    }
+
+    private static int scanUnquotedSecretValueEnd(String input, int pos) {
+        int len = input.length();
+        int valEnd = pos;
+        while (valEnd < len) {
+            if (input.startsWith("[REDACTED]", valEnd)) {
+                valEnd += 10;
+                continue;
+            }
+            if (isUnquotedSecretTerminator(input.charAt(valEnd))
+                    || isLiteralEscapedWhitespace(input, valEnd, len)) {
+                break;
+            }
+            valEnd++;
         }
-        if ((bs & 3) == 1) {
-            return valPos + 1 < len
-                    && s.charAt(valPos) == '\\'
-                    && s.charAt(valPos + 1) == prev
-                    && isClosingQuoteRightBoundary(s, valPos + 2, len);
+        return valEnd;
+    }
+
+    private static int scanAmbiguousQuotedOrUnquotedSecretEnd(String input, int pos, int afterQ, int qm) {
+        int len = input.length();
+        int qEnd = scanQuotedSecretValueEnd(input, pos);
+        int adv = kvQuoteAdvance(qm);
+        boolean closedAtQEnd = qEnd >= afterQ + adv && endsWithKvClosingQuote(input, qEnd, qm);
+        if (closedAtQEnd && isClosingQuoteRightBoundary(input, qEnd, len)) {
+            return qEnd;
+        }
+        int unquotedEnd = scanUnquotedSecretValueEnd(input, afterQ);
+        if (closedAtQEnd && qEnd - adv <= unquotedEnd) {
+            if (detectKvQuoteMode(input, qEnd, len) != 0) {
+                return qEnd;
+            }
+            return scanUnquotedSecretValueEnd(input, qEnd);
+        }
+        return unquotedEnd;
+    }
+
+    private static boolean endsWithKvClosingQuote(String s, int end, int qm) {
+        if (qm == 1) {
+            return end >= 1 && s.charAt(end - 1) == '"';
+        }
+        if (qm == 2) {
+            return end >= 1 && s.charAt(end - 1) == '\'';
+        }
+        if (qm == 3) {
+            return end >= 2 && s.charAt(end - 2) == '\\' && s.charAt(end - 1) == '"';
+        }
+        if (qm == 4) {
+            return end >= 2 && s.charAt(end - 2) == '\\' && s.charAt(end - 1) == '\'';
         }
         return false;
     }
@@ -287,18 +341,20 @@ public final class TerminalSessionHybridRagRecall {
             return true;
         }
         char c = s.charAt(afterClose);
-        if (c <= ' ' || c == '\u007F') {
+        if (c <= ' ' || c == '\u007F' || isLiteralEscapedWhitespace(s, afterClose, len)) {
             return true;
-        }
-        if (c == '\\' && afterClose + 1 < len) {
-            char next = s.charAt(afterClose + 1);
-            if ((next == 'n' || next == 'r' || next == 't')
-                    && hasOddPrecedingBackslashes(s, afterClose + 1)) {
-                return true;
-            }
         }
         return c == ',' || c == ';' || c == '}' || c == ']'
                 || c == ')' || c == '>' || c == '|' || c == '&';
+    }
+
+    private static boolean isLiteralEscapedWhitespace(String s, int pos, int len) {
+        if (s.charAt(pos) != '\\' || pos + 1 >= len) {
+            return false;
+        }
+        char next = s.charAt(pos + 1);
+        return (next == 'n' || next == 'r' || next == 't')
+                && hasOddPrecedingBackslashes(s, pos + 1);
     }
 
     private static boolean hasOddPrecedingBackslashes(String s, int idx) {
@@ -368,7 +424,13 @@ public final class TerminalSessionHybridRagRecall {
                     continue;
                 }
                 if (c == quote) {
-                    return i + 1;
+                    int end = i + 1;
+                    if (end == pos + 2 && end < len
+                            && !isUnquotedSecretTerminator(s.charAt(end))
+                            && !isLiteralEscapedWhitespace(s, end, len)) {
+                        return scanUnquotedSecretValueEnd(s, end);
+                    }
+                    return end;
                 }
                 i++;
             }
@@ -377,13 +439,19 @@ public final class TerminalSessionHybridRagRecall {
     }
 
     private static boolean isUnquotedSecretTerminator(char c) {
-        return Character.isWhitespace(c)
+        return c <= ' '
+                || c == '\u007F'
+                || Character.isWhitespace(c)
                 || c == '"'
                 || c == '\''
                 || c == ','
                 || c == '}'
                 || c == ']'
-                || c == ';';
+                || c == ';'
+                || c == ')'
+                || c == '>'
+                || c == '|'
+                || c == '&';
     }
 
     /**

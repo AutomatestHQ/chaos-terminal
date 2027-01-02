@@ -463,7 +463,26 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"r5-post-space-xapikey", "\"foo \"X-API-Key: \"myval99887766\"", "\"foo \"X-API-Key: \"[KEY]\""},
             {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[KEY]\""},
             {"r5-post-bang-auth-raw", "\"foo!\"Authorization: \"myval99887766\"", "\"foo!\"Authorization: \"[KEY]\""},
-            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [KEY]\""}
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [KEY]\""},
+            // R6 P1-1: double-escaped Authorization without immediately preceding \"
+            {"r6-dbl-esc-prose-bearer", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer [KEY]\\\"}"} ,
+            {"r6-dbl-esc-quoted-key-bearer", "{\\\"Authorization\\\": \\\\\\\"Bearer myval99887766\\\\\\\"}", "{\\\"Authorization\\\": \\\\\\\"Bearer [KEY]}"} ,
+            {"r6-dbl-esc-squote-prose-bearer", "{\\'err\\': \\'failed header Authorization: \\\\\\'Bearer myval99887766\\\\\\'\\'}", "{\\'err\\': \\'failed header Authorization: \\\\\\'Bearer [KEY]\\'}"} ,
+            {"r6-dbl-esc-standalone-bearer", "Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"", "Authorization: \\\\\\\"Bearer [KEY]"},
+            {"r6-dbl-esc-prose-digest", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Digest [KEY]\\\"}"} ,
+            {"r6-dbl-esc-prose-dpop", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"DPoP myval99887766\\\\\\\"\\\"}", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"DPoP [KEY]\\\"}"} ,
+            // R6 P1-2: mixed-quote & adjacent-quote Bash concat + post-space standalone Bearer
+            {"r6-bash-mixed-xapikey-ds", "curl -H \"X-API-Key: \"'myval99887766' https://api.example.com/v1", "curl -H \"X-API-Key: \"'[KEY]' https://api.example.com/v1"},
+            {"r6-bash-mixed-xapikey-sd", "curl -H 'X-API-Key: '\"myval99887766\" https://api.example.com/v1", "curl -H 'X-API-Key: '\"[KEY]\" https://api.example.com/v1"},
+            {"r6-bash-mixed-auth-ds", "curl -H \"Authorization: \"'myval99887766' https://api.example.com/v1", "curl -H \"Authorization: \"'[KEY]' https://api.example.com/v1"},
+            {"r6-post-space-bearer-quoted", "\"foo \"Bearer \"myval99887766\"", "\"foo \"Bearer \"[KEY]\""},
+            {"r6-bash-mixed-bearer-ds", "curl -H \"Bearer \"'myval99887766'", "curl -H \"Bearer \"'[KEY]'"},
+            {"r6-bash-same-xapikey-dd", "curl -H \"X-API-Key: \"\"myval99887766\"", "curl -H \"X-API-Key: \"\"[KEY]\""},
+            {"r6-bash-same-auth-basic-dd", "curl -H \"Authorization: \"\"Basic myval99887766\"", "curl -H \"Authorization: \"\"Basic [KEY]\""},
+            {"r6-bash-mixed-auth-basic-ds", "curl -H \"Authorization: \"'Basic myval99887766'", "curl -H \"Authorization: \"'Basic [KEY]'"},
+            {"r6-bash-mixed-auth-digest-ds", "curl -H \"Authorization: \"'Digest username=alice, response=deadbeef'", "curl -H \"Authorization: \"'Digest [KEY]'"},
+            {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[KEY]\""},
+            {"r6-bash-same-set-cookie-dd", "curl -H \"Set-Cookie: \"\"sid=abc12345\"", "curl -H \"Set-Cookie: \"\"[KEY]\""}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
@@ -537,6 +556,38 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
         Assertions.assertThat(msUnclosed)
                 .as("50k repeated unclosed-quote whitespace stress must stay < 50ms (was %d ms)", msUnclosed)
                 .isLessThan(50L);
+
+        // 5,000-case deterministic fuzz gate: 0 2nd-pass idempotence errors & 0 TrackedScrubResult.sourceIndexAt errors
+        String[] fuzzParts = {
+            "Authorization:", "X-API-Key:", "Cookie:", "Set-Cookie:", "Bearer", "Basic", "Digest", "DPoP",
+            "\"\"", "''", "\"'", "'\"", "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\\\\\\'",
+            "sk-" + "99887766", "myval99887766", "sid=abc12345", "username=\"alice\"", "response=\\\"deadbeef\\\"",
+            " ", ",", ";", "}", "{", ")", "(", "https://api.example.com/v1", "next", "safe", "ok", "\n", "\\n"
+        };
+        SplittableRandom fuzzRng = new SplittableRandom(0xC78F022L);
+        for (int iter = 0; iter < 5_000; iter++) {
+            int parts = 2 + fuzzRng.nextInt(9);
+            StringBuilder fb = new StringBuilder(128);
+            for (int p = 0; p < parts; p++) {
+                fb.append(fuzzParts[fuzzRng.nextInt(fuzzParts.length)]);
+            }
+            String sample = fb.toString();
+            LinearSecretScrubber.TrackedScrubResult tr =
+                    LinearSecretScrubber.scrubSecretsWithTagsTracked(sample, "[JWT]", "[TOK]", "[KEY]");
+            String pass1 = tr.text();
+            for (int idx = 0; idx < pass1.length(); idx++) {
+                int orig = tr.sourceIndexAt(idx);
+                if (orig >= 0) {
+                    Assertions.assertThat(sample.charAt(orig))
+                            .as("sourceIndexAt mismatch iter=%d idx=%d sample=%s", iter, idx, sample)
+                            .isEqualTo(pass1.charAt(idx));
+                }
+            }
+            String pass2 = LinearSecretScrubber.scrubSecretsWithTags(pass1, "[JWT]", "[TOK]", "[KEY]");
+            Assertions.assertThat(pass2)
+                    .as("2nd-pass idempotence iter=%d sample=%s", iter, sample)
+                    .isEqualTo(pass1);
+        }
     }
 
     @Test

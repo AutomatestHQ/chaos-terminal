@@ -261,7 +261,7 @@ public final class TerminalSessionHybridRagRecallTest {
             {"r5-dbl-esc-auth-basic", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Basic [REDACTED]\\\"}"} ,
             {"r5-dbl-esc-auth-digest", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest username=alice, response=deadbeef\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"Digest [REDACTED]\\\"}"} ,
             {"r5-dbl-esc-auth-dpop", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP myval99887766\\\\\\\"\\\"}", "{\\\"h\\\": \\\"Authorization: \\\\\\\"DPoP [REDACTED]\\\"}"} ,
-            {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key=[REDACTED]"},
+            {"r5-bash-concat-xapikey", "curl -H \"X-API-Key: \"myval99887766 https://api.example.com/v1", "curl -H \"X-API-Key: \"[REDACTED] https://api.example.com/v1"},
             {"r5-bash-concat-cookie", "curl -H \"Cookie: \"sid=abc12345 https://api.example.com/v1", "curl -H \"Cookie: \"[REDACTED]"},
             {"r5-bash-concat-env-apikey", "env \"api_key=\"myval99887766", "env \"api_key=[REDACTED]"},
             {"r5-bash-concat-env-token-next", "env \"token=\"myval99887766\"\" next", "env \"token=[REDACTED]\" next"},
@@ -269,9 +269,24 @@ public final class TerminalSessionHybridRagRecallTest {
             {"r5-post-slash-apikey", "\"foo/\"api_key=\"myval99887766\"", "\"foo/\"api_key=[REDACTED]"},
             {"r5-post-space-secret", "\"foo \"secret=\"myval99887766\"", "\"foo \"secret=[REDACTED]"},
             {"r5-post-nl-token", "\"foo\n\"token=\"myval99887766\"", "\"foo\n\"token=[REDACTED]"},
-            {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key=[REDACTED]"},
+            {"r5-post-bang-xapikey", "\"foo!\"X-API-Key: \"myval99887766\"", "\"foo!\"X-API-Key: \"[REDACTED]\""},
             {"r5-post-bang-cookie", "\"foo!\"Cookie: \"sid=abc12345; auth=xyz999888\"", "\"foo!\"Cookie: \"[REDACTED]\""},
-            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\""}
+            {"r5-post-bang-auth-digest", "\"foo!\"Authorization: \"Digest username=alice, response=deadbeef\"", "\"foo!\"Authorization: \"Digest [REDACTED]\""},
+            // R6 P1-1, P1-2, P2-1 regressions
+            {"r6-dbl-esc-prose-bearer", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer myval99887766\\\\\\\"\\\"}", "{\\\"err\\\": \\\"failed header Authorization: \\\\\\\"Bearer [REDACTED]\\\"}"} ,
+            {"r6-dbl-esc-quoted-key-bearer", "{\\\"Authorization\\\": \\\\\\\"Bearer myval99887766\\\\\\\"}", "{\\\"Authorization\\\": \\\\\\\"Bearer [REDACTED]}"} ,
+            {"r6-bash-mixed-xapikey-ds", "curl -H \"X-API-Key: \"'myval99887766' https://api.example.com/v1", "curl -H \"X-API-Key=[REDACTED] https://api.example.com/v1"},
+            {"r6-bash-mixed-auth-ds", "curl -H \"Authorization: \"'myval99887766' https://api.example.com/v1", "curl -H \"Authorization: \"'[REDACTED]' https://api.example.com/v1"},
+            {"r6-post-space-bearer-quoted", "\"foo \"Bearer \"myval99887766\"", "\"foo \"Bearer \"[REDACTED]\""},
+            {"r6-bash-mixed-bearer-ds", "curl -H \"Bearer \"'myval99887766'", "curl -H \"Bearer \"'[REDACTED]'"},
+            {"r6-bash-same-cookie-dd", "curl -H \"Cookie: \"\"sid=abc12345\"", "curl -H \"Cookie: \"\"[REDACTED]\""},
+            {"r6-rag-empty-dd-apikey", "env \"api_key=\"\"myval99887766\"", "env \"api_key=[REDACTED]"},
+            {"r6-rag-empty-dd-xapikey", "curl -H \"X-API-Key: \"\"myval99887766\" https://api.example.com/v1", "curl -H \"X-API-Key=[REDACTED] https://api.example.com/v1"},
+            {"r6-rag-bash-concat-flag", "env \"api_key=\"myval99887766 --flag \"safe\"", "env \"api_key=[REDACTED] --flag \"safe\""},
+            {"r6-rag-bash-concat-empty-flag", "env \"api_key=\"myval99887766 --flag \"\"", "env \"api_key=[REDACTED] --flag \"\""},
+            {"r6-rag-bash-concat-xapikey-url", "curl -H \"X-API-Key: \"myval99887766 --url \"https://api.example.com/v1\"", "curl -H \"X-API-Key: \"[REDACTED] --url \"https://api.example.com/v1\""},
+            {"r6-rag-bash-concat-xapikey-json", "curl -H \"X-API-Key: \"myval99887766, \"next\": \"safe\"", "curl -H \"X-API-Key: \"[REDACTED], \"next\": \"safe\""},
+            {"r6-rag-empty-ss-concat", "api_key=''myval99887766 next", "api_key=[REDACTED] next"}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
@@ -315,6 +330,35 @@ public final class TerminalSessionHybridRagRecallTest {
         assertThat(ms100)
                 .as("100k authorization whitespace payload must stay < 50ms (was %d ms)", ms100)
                 .isLessThan(50L);
+
+        // 5,000-case deterministic fuzz gate: 0 2nd-pass idempotence failures across HUD, OCR, and RAG
+        String[] fuzzTokens = {
+            "Authorization:", "X-API-Key:", "Cookie:", "Set-Cookie:", "Bearer", "Basic", "Digest", "DPoP",
+            "api_key=", "token=", "secret:", "password=",
+            "\"\"", "''", "\"'", "'\"", "\"", "'", "\\\"", "\\'", "\\\\\\\"", "\\\\\\'",
+            "sk-" + "99887766", "myval99887766", "sid=abc12345", "username=\"alice\"", "response=\\\"deadbeef\\\"",
+            " ", ",", ";", "}", "{", ")", "(", "--flag", "https://api.example.com/v1", "next", "safe", "ok", "\n"
+        };
+        java.util.SplittableRandom rng = new java.util.SplittableRandom(0xC78F022L);
+        for (int iter = 0; iter < 5_000; iter++) {
+            int count = 2 + rng.nextInt(9);
+            StringBuilder sb = new StringBuilder(128);
+            for (int k = 0; k < count; k++) {
+                sb.append(fuzzTokens[rng.nextInt(fuzzTokens.length)]);
+            }
+            String sample = sb.toString();
+            String rag1 = TerminalSessionHybridRagRecall.redactSecrets(sample);
+            String rag2 = TerminalSessionHybridRagRecall.redactSecrets(rag1);
+            assertThat(rag2).as("RAG idempotence iter=%d sample=%s", iter, sample).isEqualTo(rag1);
+
+            String hud1 = OntologyRcaHypothesisHudInspector.scrubSecrets(sample);
+            String hud2 = OntologyRcaHypothesisHudInspector.scrubSecrets(hud1);
+            assertThat(hud2).as("HUD idempotence iter=%d sample=%s", iter, sample).isEqualTo(hud1);
+
+            String ocr1 = OcrReviewDigestFrameExporter.scrubSecrets(sample);
+            String ocr2 = OcrReviewDigestFrameExporter.scrubSecrets(ocr1);
+            assertThat(ocr2).as("OCR idempotence iter=%d sample=%s", iter, sample).isEqualTo(ocr1);
+        }
     }
 
     @Test
