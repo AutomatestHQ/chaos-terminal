@@ -91,5 +91,19 @@ public final class BloodshotStudioAndTwinHudFrameTest {
         assertThat(Character.isHighSurrogate(clamped.charAt(clamped.length() - 1))).isFalse();
         assertThat(clamped.getBytes(StandardCharsets.UTF_8).length)
                 .isLessThanOrEqualTo(BloodshotStudioAndTwinHudFrame.MAX_HUD_BYTES);
+
+        // Trailing ZWJ at clamp boundary is trimmed and DCS/APC/PM/SOS payloads are stripped.
+        String zwjScene = "aaaaaaaaa\u200Dtail";
+        String zwjClamped = BloodshotStudioAndTwinHudFrame.formatHudLine(zwjScene, 0, 0.0, true, 100, 28, true);
+        assertThat(zwjClamped.endsWith("\u200D")).isFalse();
+
+        String dcsDirty = "ok\u001BP+q544e\u001B\\\u001B_apc\u001B\\\u001B^pm\u001B\\\u001BXsos\u001B\\\u0090dcs8\u009C!";
+        assertThat(BloodshotStudioAndTwinHudFrame.sanitizeTerminalTextPreservingZwj(dcsDirty)).isEqualTo("ok!");
+
+        // Wide multibyte column input truncates safely at UTF-8 byte cap without throwing.
+        String wideMultibyte = BloodshotStudioAndTwinHudFrame.formatHudLine(
+                "\u4E2D".repeat(7000), 0, 0.0, true, 100, 8000, true);
+        assertThat(wideMultibyte.getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(BloodshotStudioAndTwinHudFrame.MAX_HUD_BYTES);
     }
 }

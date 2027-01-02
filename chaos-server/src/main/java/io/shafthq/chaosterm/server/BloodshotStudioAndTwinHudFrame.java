@@ -25,7 +25,8 @@ public final class BloodshotStudioAndTwinHudFrame {
             "\u001B\\[[0-?]*[ -/]*[@-~]"
                     + "|\u009B[0-?]*[ -/]*[@-~]"
                     + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)");
+                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
+                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
 
     private BloodshotStudioAndTwinHudFrame() {
     }
@@ -96,13 +97,53 @@ public final class BloodshotStudioAndTwinHudFrame {
             if (cut > 0 && Character.isHighSurrogate(line.charAt(cut - 1))) {
                 cut--;
             }
+            while (cut > 0 && line.charAt(cut - 1) == '\u200D') {
+                cut--;
+            }
             line = line.substring(0, cut);
         }
+        int maxBytes = Math.min(MAX_HUD_BYTES, MAX_MTLS_FRAME_BYTES);
+        line = clampUtf8Bytes(line, maxBytes);
         byte[] utf8 = line.getBytes(StandardCharsets.UTF_8);
         if (utf8.length > MAX_HUD_BYTES || utf8.length > MAX_MTLS_FRAME_BYTES) {
             throw new IllegalStateException("HUD byte budget exceeded");
         }
         return line;
+    }
+
+    private static String clampUtf8Bytes(String text, int maxBytes) {
+        if (text.getBytes(StandardCharsets.UTF_8).length <= maxBytes) {
+            return text;
+        }
+        int used = 0;
+        int endIdx = 0;
+        while (endIdx < text.length()) {
+            int cp = text.codePointAt(endIdx);
+            int charCount = Character.charCount(cp);
+            int cpBytes = utf8ByteLength(cp);
+            if (used + cpBytes > maxBytes) {
+                break;
+            }
+            used += cpBytes;
+            endIdx += charCount;
+        }
+        while (endIdx > 0 && text.charAt(endIdx - 1) == '\u200D') {
+            endIdx--;
+        }
+        return text.substring(0, endIdx);
+    }
+
+    private static int utf8ByteLength(int codePoint) {
+        if (codePoint <= 0x7F) {
+            return 1;
+        }
+        if (codePoint <= 0x7FF) {
+            return 2;
+        }
+        if (codePoint <= 0xFFFF) {
+            return 3;
+        }
+        return 4;
     }
 
     private static boolean isUnsafeControlOrBidi(char c) {

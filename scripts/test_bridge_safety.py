@@ -1045,16 +1045,21 @@ elif "attach-session" in args:
 
     def test_tmux_bridge_truecolor_overrides_and_stale_pane_detection(self) -> None:
         src = TMUX_BRIDGE_PATH.read_text(encoding="utf-8")
-        self.assertIn("def ensure_tmux_truecolor_overrides(target):", src)
-        self.assertIn('("terminal-overrides", ",*:Tc")', src)
-        self.assertIn('("terminal-features", ",*:RGB")', src)
+        self.assertIn("def ensure_tmux_truecolor_overrides(target=None):", src)
+        self.assertIn('("terminal-overrides", ",*:Tc", "*:Tc")', src)
+        self.assertIn('("terminal-features", ",*:RGB", "*:RGB")', src)
         self.assertIn("ensure_tmux_truecolor_overrides(tmux_target)", src)
         self.assertIn("def is_pane_colorterm_stale(target):", src)
 
         calls = []
+        server_opts = {"terminal-overrides": "", "terminal-features": ""}
 
-        def fake_override_run(cmd, capture_output=True, timeout=None):
+        def fake_override_run(cmd, capture_output=True, text=False, timeout=None):
             calls.append(list(cmd))
+            if len(cmd) >= 4 and cmd[1] == "show-options" and cmd[2] == "-sv":
+                return types.SimpleNamespace(returncode=0, stdout=server_opts.get(cmd[3], ""))
+            if len(cmd) >= 5 and cmd[1] == "set-option" and cmd[2] == "-sa":
+                server_opts[cmd[3]] = server_opts.get(cmd[3], "") + cmd[4] + "\n"
             return types.SimpleNamespace(returncode=0, stdout="")
 
         overrides_fn = _compile_func(
@@ -1069,8 +1074,20 @@ elif "attach-session" in args:
         self.assertEqual(
             calls,
             [
-                ["tmux", "set-option", "-ga", "-t", "sess-rgb", "terminal-overrides", ",*:Tc"],
-                ["tmux", "set-option", "-ga", "-t", "sess-rgb", "terminal-features", ",*:RGB"],
+                ["tmux", "show-options", "-sv", "terminal-overrides"],
+                ["tmux", "set-option", "-sa", "terminal-overrides", ",*:Tc"],
+                ["tmux", "show-options", "-sv", "terminal-features"],
+                ["tmux", "set-option", "-sa", "terminal-features", ",*:RGB"],
+            ],
+        )
+        # Second call must be strictly idempotent (zero duplicate set-option -sa appends).
+        calls.clear()
+        overrides_fn("sess-rgb")
+        self.assertEqual(
+            calls,
+            [
+                ["tmux", "show-options", "-sv", "terminal-overrides"],
+                ["tmux", "show-options", "-sv", "terminal-features"],
             ],
         )
 

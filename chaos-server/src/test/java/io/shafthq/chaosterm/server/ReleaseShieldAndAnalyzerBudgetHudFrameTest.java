@@ -30,7 +30,8 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrameTest {
 
     @Test
     public void stripsAnsiCsiOscC0C1BidiAndHandlesNull() {
-        String dirty = "\u001B[31mA\u001B[0m\u001B]0;x\u0007\u009B32m\u009D52;c;Z\u009C\u0005\u0085\u007F\u202E\u2066\u061CB";
+        String dirty = "\u001B[31mA\u001B[0m\u001B]0;x\u0007\u009B32m\u009D52;c;Z\u009C"
+                + "\u001BP+q544e\u001B\\\u001B_apc\u001B\\\u0090dcs\u009C\u0005\u0085\u007F\u202E\u2066\u061CB";
         assertThat(ReleaseShieldAndAnalyzerBudgetHudFrame.strip(dirty)).isEqualTo("AB");
         assertThat(ReleaseShieldAndAnalyzerBudgetHudFrame.strip("x\u001B]0;unterminated")).isEqualTo("x");
         assertThat(ReleaseShieldAndAnalyzerBudgetHudFrame.strip(null)).isEmpty();

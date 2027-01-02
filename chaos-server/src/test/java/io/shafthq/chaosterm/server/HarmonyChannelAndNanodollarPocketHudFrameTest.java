@@ -171,5 +171,24 @@ public final class HarmonyChannelAndNanodollarPocketHudFrameTest {
 
         assertThat(HarmonyChannelAndNanodollarPocketHudFrame.clamp(null, 10)).isEmpty();
         assertThat(HarmonyChannelAndNanodollarPocketHudFrame.clamp("ab\uD83D\uDE00cd", 3)).isEqualTo("ab");
+
+        // DCS/APC/PM/SOS & Unicode line separators stripped; wide multibyte stays within 16 KiB cap.
+        var dcsAndWide = new HarmonyChannelAndNanodollarPocketHudFrame.HudState(
+                HarmonyChannelAndNanodollarPocketHudFrame.HarmonyChannel.FINAL,
+                0L,
+                1.0,
+                0,
+                true,
+                true,
+                "\u001BP+q544e\u001B\\\u001B_apc\u001B\\\u2028\u2029" + "\u4E2D".repeat(7000),
+                HarmonyChannelAndNanodollarPocketHudFrame.COLOR_OK
+        );
+        String bounded = HarmonyChannelAndNanodollarPocketHudFrame.formatFrame(dcsAndWide, 8000);
+        assertThat(bounded)
+                .doesNotContain("544e", "apc", "\u2028", "\u2029")
+                .startsWith(HarmonyChannelAndNanodollarPocketHudFrame.DEC_2026_BEGIN)
+                .endsWith(HarmonyChannelAndNanodollarPocketHudFrame.DEC_2026_END);
+        assertThat(bounded.getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(HarmonyChannelAndNanodollarPocketHudFrame.MAX_FRAME_BYTES);
     }
 }

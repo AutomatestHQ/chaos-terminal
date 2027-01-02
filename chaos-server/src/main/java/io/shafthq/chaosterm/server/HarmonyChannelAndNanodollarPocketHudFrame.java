@@ -27,7 +27,8 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
             "\u001B\\[[0-?]*[ -/]*[@-~]"
                     + "|\u009B[0-?]*[ -/]*[@-~]"
                     + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)");
+                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
+                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
 
     private HarmonyChannelAndNanodollarPocketHudFrame() {
     }
@@ -105,6 +106,14 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
                 alert
         ), width);
 
+        int overheadBytes = DEC_2026_BEGIN.getBytes(StandardCharsets.UTF_8).length
+                + DEC_2026_END.getBytes(StandardCharsets.UTF_8).length
+                + 2; // two '\n' separators
+        int maxLine1Bytes = Math.max(0, MAX_FRAME_BYTES - overheadBytes);
+        line1 = clampUtf8Bytes(line1, maxLine1Bytes);
+        int maxLine2Bytes = Math.max(0, maxLine1Bytes - line1.getBytes(StandardCharsets.UTF_8).length);
+        line2 = clampUtf8Bytes(line2, maxLine2Bytes);
+
         String body = line1 + "\n" + line2 + "\n";
         String framed = DEC_2026_BEGIN + body + DEC_2026_END;
         byte[] bytes = framed.getBytes(StandardCharsets.UTF_8);
@@ -112,6 +121,25 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
             throw new IllegalStateException("HUD frame exceeded 16,384 B cap: " + bytes.length);
         }
         return framed;
+    }
+
+    private static String clampUtf8Bytes(String text, int maxBytes) {
+        if (text.getBytes(StandardCharsets.UTF_8).length <= maxBytes) {
+            return text;
+        }
+        int used = 0;
+        int endIdx = 0;
+        while (endIdx < text.length()) {
+            int cp = text.codePointAt(endIdx);
+            int charCount = Character.charCount(cp);
+            int cpBytes = (cp <= 0x7F) ? 1 : (cp <= 0x7FF) ? 2 : (cp <= 0xFFFF) ? 3 : 4;
+            if (used + cpBytes > maxBytes) {
+                break;
+            }
+            used += cpBytes;
+            endIdx += charCount;
+        }
+        return text.substring(0, endIdx);
     }
 
     /**
@@ -149,6 +177,8 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
                     || (c >= 0x7F && c <= 0x9F)
                     || (c >= '\u202A' && c <= '\u202E')
                     || (c >= '\u2066' && c <= '\u2069')
+                    || c == '\u2028'
+                    || c == '\u2029'
                     || c == '\u061C') {
                 continue;
             }

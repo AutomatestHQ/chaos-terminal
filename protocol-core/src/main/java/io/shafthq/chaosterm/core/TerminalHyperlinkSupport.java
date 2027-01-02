@@ -408,17 +408,32 @@ public final class TerminalHyperlinkSupport {
         if (current == null || current.isEmpty()) {
             return null;
         }
+        int clampedCol1 = Math.min(current.length(), col1Based);
+        int clampedCol0 = clampedCol1 - 1;
+
         int startRow = targetIdx;
-        while (startRow > 0
-                && (targetIdx - startRow + 1) < MAX_URL_WRAP_ROWS
-                && canJoinWrappedUrlRows(lines, startRow - 1, isRowSoftWrappedToNext)) {
-            startRow--;
+        if (!hasWhitespaceBefore(current, clampedCol0)) {
+            while (startRow > 0
+                    && (targetIdx - startRow + 1) < MAX_URL_WRAP_ROWS
+                    && canJoinWrappedUrlRows(lines, startRow - 1, isRowSoftWrappedToNext)) {
+                startRow--;
+                String rowText = lines.get(startRow);
+                if (rowText != null && containsAnyWhitespace(rowText)) {
+                    break;
+                }
+            }
         }
         int endRow = targetIdx;
-        while (endRow + 1 < lines.size()
-                && (endRow - startRow + 1) < MAX_URL_WRAP_ROWS
-                && canJoinWrappedUrlRows(lines, endRow, isRowSoftWrappedToNext)) {
-            endRow++;
+        if (!hasWhitespaceFrom(current, clampedCol0)) {
+            while (endRow + 1 < lines.size()
+                    && (endRow - startRow + 1) < MAX_URL_WRAP_ROWS
+                    && canJoinWrappedUrlRows(lines, endRow, isRowSoftWrappedToNext)) {
+                endRow++;
+                String rowText = lines.get(endRow);
+                if (rowText != null && containsAnyWhitespace(rowText)) {
+                    break;
+                }
+            }
         }
         if (startRow == endRow) {
             return findHttpUrlAt(current, col1Based);
@@ -435,13 +450,68 @@ public final class TerminalHyperlinkSupport {
             }
             joined.append(rowText);
         }
-        int clampedCol1 = Math.min(current.length(), col1Based);
         int joinedCol1Based = targetOffset + clampedCol1;
         UrlHit joinedHit = findHttpUrlAt(joined.toString(), joinedCol1Based);
         if (joinedHit != null) {
             return joinedHit;
         }
         return findHttpUrlAt(current, col1Based);
+    }
+
+    private static boolean hasWhitespaceBefore(String s, int col0) {
+        int limit = Math.min(col0, s.length());
+        for (int i = 0; i < limit; i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasWhitespaceFrom(String s, int col0) {
+        for (int i = Math.max(0, col0); i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsAnyWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStandaloneProseWord(String token) {
+        if (token.length() < 2) {
+            return false;
+        }
+        char first = token.charAt(0);
+        if (first < 'A' || first > 'Z') {
+            return false;
+        }
+        int end = token.length();
+        char last = token.charAt(end - 1);
+        boolean hasSentencePunct =
+                last == '.' || last == '!' || last == '?' || last == ':' || last == ';';
+        if (!hasSentencePunct) {
+            return false;
+        }
+        end--;
+        if (end < 2) {
+            return false;
+        }
+        for (int i = 1; i < end; i++) {
+            char c = token.charAt(i);
+            if (c < 'a' || c > 'z') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean canJoinWrappedUrlRows(
@@ -465,7 +535,11 @@ public final class TerminalHyperlinkSupport {
             ws++;
         }
         String firstToken = lower.substring(0, ws);
-        if (firstToken.startsWith("http://") || firstToken.startsWith("https://")) {
+        String lowerFirst = firstToken.toLowerCase(Locale.ROOT);
+        if (lowerFirst.startsWith("http://") || lowerFirst.startsWith("https://")) {
+            return false;
+        }
+        if (isStandaloneProseWord(firstToken)) {
             return false;
         }
         int lastWs = upper.length() - 1;

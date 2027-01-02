@@ -20,7 +20,8 @@ public final class ReleaseShieldAndAnalyzerBudgetHudFrame {
             "\u001B\\[[0-?]*[ -/]*[@-~]"
                     + "|\u009B[0-?]*[ -/]*[@-~]"
                     + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)");
+                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
+                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
 
     private ReleaseShieldAndAnalyzerBudgetHudFrame() {
     }

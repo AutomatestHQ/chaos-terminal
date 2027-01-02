@@ -673,15 +673,25 @@ def ensure_tmux_truecolor_env(target):
         pass
 
 
-def ensure_tmux_truecolor_overrides(target):
-    """Enable 24-bit RGB passthrough in tmux without mutating update-environment or triggering SIGWINCH."""
-    for opt_name, opt_val in (
-        ("terminal-overrides", ",*:Tc"),
-        ("terminal-features", ",*:RGB"),
+def ensure_tmux_truecolor_overrides(target=None):
+    """Enable 24-bit RGB passthrough in tmux server options idempotently without SIGWINCH."""
+    del target
+    for opt_name, opt_val, marker in (
+        ("terminal-overrides", ",*:Tc", "*:Tc"),
+        ("terminal-features", ",*:RGB", "*:RGB"),
     ):
         try:
+            cur = subprocess.run(
+                tmux_cmd("show-options", "-sv", opt_name),
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+            )
+            existing = (getattr(cur, "stdout", "") or "")
+            if getattr(cur, "returncode", 1) == 0 and marker in existing:
+                continue
             subprocess.run(
-                tmux_cmd("set-option", "-ga", "-t", target, opt_name, opt_val),
+                tmux_cmd("set-option", "-sa", opt_name, opt_val),
                 capture_output=True,
                 timeout=0.5,
             )

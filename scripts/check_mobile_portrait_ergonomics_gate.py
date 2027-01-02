@@ -17,7 +17,7 @@ def run_checks() -> tuple[bool, list[dict[str, object]]]:
     tt = TEST.read_text(encoding="utf-8") if TEST.is_file() else ""
     at = ADR.read_text(encoding="utf-8") if ADR.is_file() else ""
     bt = BRIDGE.read_text(encoding="utf-8") if BRIDGE.is_file() else ""
-    hits = [p.name for p, t in ((POLICY, pt), (TEST, tt), (ADR, at)) for rx in PII if rx.search(t)]
+    hits = [p.name for p, t in ((POLICY, pt), (TEST, tt), (ADR, at), (BRIDGE, bt)) for rx in PII if rx.search(t)]
     checks = [
         ("policy_exists", POLICY.is_file(), str(POLICY.relative_to(ROOT))),
         ("test_exists", TEST.is_file(), str(TEST.relative_to(ROOT))),
@@ -25,8 +25,8 @@ def run_checks() -> tuple[bool, list[dict[str, object]]]:
         ("cursor_consts", all(c in pt for c in ("= 0xFF", "= 0x61", "= 0x38")), "0xFF/0x61/0x38"),
         ("zero_android_dep", "import android." not in pt and "resolveCursorFocus(" in pt, "pure JDK-17"),
         ("64_state_test", "isEqualTo(64)" in tt and "computeProportionalEdgeFadeStrength" in tt, "64-state+fade"),
-        ("tmux_cap_rules", any(k in bt for k in ("truecolor", "RGB", "xterm-256color")) or "osc8" in bt.lower(),
-         f"truecolor={'truecolor' in bt}, osc8={'osc8' in bt.lower()}"),
+        ("tmux_cap_rules", all(k in bt for k in ("ensure_tmux_truecolor_overrides", "*:Tc", "*:RGB")),
+         f"overrides={'ensure_tmux_truecolor_overrides' in bt}, tc={'*:Tc' in bt}, rgb={'*:RGB' in bt}"),
         ("zero_pii_hygiene", not hits, "clean" if not hits else ",".join(hits)),
     ]
     out = [{"check": k, "ok": ok, "detail": d} for k, ok, d in checks]

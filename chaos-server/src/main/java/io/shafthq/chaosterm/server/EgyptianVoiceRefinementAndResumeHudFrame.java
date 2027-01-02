@@ -19,7 +19,8 @@ public final class EgyptianVoiceRefinementAndResumeHudFrame {
             "\u001B\\[[0-?]*[ -/]*[@-~]"
                     + "|\u009B[0-?]*[ -/]*[@-~]"
                     + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)");
+                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
+                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
 
     private EgyptianVoiceRefinementAndResumeHudFrame() {
     }
@@ -90,7 +91,7 @@ public final class EgyptianVoiceRefinementAndResumeHudFrame {
         StringBuilder sb = new StringBuilder(stripped.length());
         for (int i = 0; i < stripped.length(); i++) {
             char c = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(c)) {
+            if (isUnsafeControlOrBidi(c) || c == '[' || c == ']') {
                 continue;
             }
             sb.append(c);

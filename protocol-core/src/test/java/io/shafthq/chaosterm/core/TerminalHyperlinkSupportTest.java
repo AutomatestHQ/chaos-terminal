@@ -224,5 +224,36 @@ public final class TerminalHyperlinkSupportTest {
         Assertions.assertThat(
                         TerminalHyperlinkSupport.findHttpUrlAcrossWrap(prefixThenUrl, 1, 99))
                 .isNull();
+
+        // Heuristic rejects standalone prose sentences and case-insensitive scheme starts.
+        java.util.List<String> urlThenProse =
+                java.util.List.of("See https://example.com/foo", "Done.");
+        TerminalHyperlinkSupport.UrlHit noProseJoin =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(urlThenProse, 1, 10);
+        Assertions.assertThat(noProseJoin).isNotNull();
+        Assertions.assertThat(noProseJoin.uri()).isEqualTo("https://example.com/foo");
+
+        java.util.List<String> upperScheme =
+                java.util.List.of("https://example.com/first", "HTTPS://other.test/second");
+        TerminalHyperlinkSupport.UrlHit noUpperSchemeJoin =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(upperScheme, 1, 8);
+        Assertions.assertThat(noUpperSchemeJoin).isNotNull();
+        Assertions.assertThat(noUpperSchemeJoin.uri()).isEqualTo("https://example.com/first");
+
+        // Upward wrapped prose rows must not starve downward URL continuation rows.
+        java.util.List<String> proseThenWrappedUrl =
+                java.util.List.of(
+                        "wrapped-prose-line-zero-continuous",
+                        "wrapped-prose-line-one-continuous",
+                        "wrapped-prose-line-two-continuous",
+                        "wrapped-prose-line-three-continuous",
+                        "wrapped-prose-line-four-continuous",
+                        "open https://example.com/part1/",
+                        "part2/final-path done");
+        TerminalHyperlinkSupport.UrlHit unstarved =
+                TerminalHyperlinkSupport.findHttpUrlAcrossWrap(
+                        proseThenWrappedUrl, 6, 12, r -> r < 6);
+        Assertions.assertThat(unstarved).isNotNull();
+        Assertions.assertThat(unstarved.uri()).isEqualTo("https://example.com/part1/part2/final-path");
     }
 }
