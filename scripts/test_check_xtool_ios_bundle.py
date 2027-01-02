@@ -95,6 +95,17 @@ class CheckXtoolIosBundleTests(unittest.TestCase):
             self.assertTrue(any("192.168.1.10" in e for e in errs), errs)
             self.assertTrue(any("defaultPlaceholderUri" in e for e in errs), errs)
 
+    def test_legacy_pending_handshake_stub_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _copy_apple_fixture(pathlib.Path(tmp))
+            app = root / gate.APP_MAIN_SWIFT
+            app.write_text(
+                app.read_text(encoding="utf-8") + '\nlet stub = "pending handshake"\n',
+                encoding="utf-8",
+            )
+            errs = gate.validate(root)
+            self.assertTrue(any("pending handshake" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()
