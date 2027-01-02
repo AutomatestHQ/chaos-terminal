@@ -56,4 +56,39 @@ public final class LastKvConcurrencyAndZoneHudFrameTest {
         assertThatThrownBy(() -> LastKvConcurrencyAndZoneHudFrame.formatStrip(null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    public void flagsNonFiniteNegativeAndInvertedCountsAsUnhealthy() {
+        String nanKv = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, 6, Double.NaN, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(nanKv).contains("(#C4162A)");
+
+        String infKv = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, 6, Double.POSITIVE_INFINITY, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(infKv).contains("(#C4162A)");
+
+        String negKv = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, 6, -0.5, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(negKv).contains("(#C4162A)");
+
+        String negVram = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, 6, 2.0, -1, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(negVram).contains("(#C4162A)");
+
+        String zeroLimit = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, 6, 2.0, 0, 0, false, true, "ANCHOR_3ZONE"));
+        assertThat(zeroLimit).contains("(#C4162A)");
+
+        String negAgents = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(-1, 8, 6, 2.0, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(negAgents).contains("(#C4162A)");
+
+        String invertedAgents = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(10, 8, 6, 2.0, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(invertedAgents).contains("(#C4162A)");
+
+        String negWall = LastKvConcurrencyAndZoneHudFrame.formatStrip(
+                new ZoneHudSnapshot(8, 8, -1, 2.0, 2000, 4740, false, true, "ANCHOR_3ZONE"));
+        assertThat(negWall).contains("(#C4162A)");
+    }
 }

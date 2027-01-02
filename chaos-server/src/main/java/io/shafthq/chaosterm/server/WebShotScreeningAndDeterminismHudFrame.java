@@ -47,16 +47,27 @@ public final class WebShotScreeningAndDeterminismHudFrame {
     }
 
     public boolean isAccentCompliant() {
-        return !accentHex.isEmpty() && !accentHex.equalsIgnoreCase(FORBIDDEN_SAPPHIRE);
+        if (accentHex.length() != 7 || accentHex.charAt(0) != '#') {
+            return false;
+        }
+        for (int i = 1; i < 7; i++) {
+            char c = accentHex.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return !accentHex.equalsIgnoreCase(FORBIDDEN_SAPPHIRE);
     }
 
     public boolean isHealthy() {
+        boolean profileOk = !"unknown".equals(profile);
         boolean countsOk = framesChecked >= 0 && mismatchCount == 0 && ramHeadroomMib >= 0 && activeWebglContexts >= 0;
         boolean ramOk = !"shared_gpu_workstation".equals(profile) || ramHeadroomMib >= MIN_SHARED_GPU_RAM_HEADROOM_MIB;
         boolean webglOk = "cloud_vm_cpu".equals(profile)
                 ? activeWebglContexts == 0
                 : activeWebglContexts <= MAX_SHARED_GPU_WEBGL_CONTEXTS;
-        return countsOk && ramOk && webglOk && isAccentCompliant();
+        return profileOk && countsOk && ramOk && webglOk && isAccentCompliant();
     }
 
     public String formatCompactLine() {

@@ -451,11 +451,7 @@ public final class TerminalHyperlinkSupport {
             joined.append(rowText);
         }
         int joinedCol1Based = targetOffset + clampedCol1;
-        UrlHit joinedHit = findHttpUrlAt(joined.toString(), joinedCol1Based);
-        if (joinedHit == null) {
-            return null;
-        }
-        return joinedHit;
+        return findHttpUrlAt(joined.toString(), joinedCol1Based);
     }
 
     private static boolean hasWhitespaceBefore(String s, int col0) {

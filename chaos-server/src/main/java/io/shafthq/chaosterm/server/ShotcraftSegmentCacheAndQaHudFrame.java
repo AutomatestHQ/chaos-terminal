@@ -42,9 +42,9 @@ public final class ShotcraftSegmentCacheAndQaHudFrame {
             int beatErrorFrames,
             int qaRound,
             int p0p1Fixes) {
-        int safeWidth = Math.max(1, cols - 1);
+        int safeWidth = (cols <= 1) ? 1 : (cols - 1);
         int safeTotal = Math.max(1, totalCount);
-        int pct = (int) Math.round((Math.max(0, cachedCount) * 100.0) / safeTotal);
+        int pct = (int) Math.min(Integer.MAX_VALUE, Math.round((Math.max(0L, (long) cachedCount) * 100.0) / safeTotal));
 
         StateToken state = StateToken.OK;
         if (cachedCount < 0

@@ -57,6 +57,12 @@ public final class ShotcraftSegmentCacheAndQaHudFrameTest {
                 .replace(ShotcraftSegmentCacheAndQaHudFrame.DEC_SYNC_END, "");
         assertThat(minInner.length()).isEqualTo(1);
 
+        String intMinCols = ShotcraftSegmentCacheAndQaHudFrame.formatHudLine(Integer.MIN_VALUE, 10, 10, 0, true, 0, 0, 0);
+        String intMinInner = intMinCols
+                .replace(ShotcraftSegmentCacheAndQaHudFrame.DEC_SYNC_BEGIN, "")
+                .replace(ShotcraftSegmentCacheAndQaHudFrame.DEC_SYNC_END, "");
+        assertThat(intMinInner.length()).isEqualTo(1);
+
         String negativeBeat = ShotcraftSegmentCacheAndQaHudFrame.formatHudLine(120, 10, 10, 0, true, -1, 1, 0);
         assertThat(negativeBeat).contains("[FAIL #C4162A]");
 

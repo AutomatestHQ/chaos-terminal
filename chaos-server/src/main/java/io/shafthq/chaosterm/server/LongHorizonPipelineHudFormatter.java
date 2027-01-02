@@ -53,6 +53,12 @@ public final class LongHorizonPipelineHudFormatter {
                 || !Double.isFinite(snap.tempLimitC())) {
             throw new IllegalArgumentException("FPS and temperature telemetry must be finite");
         }
+        if (snap.computeFps() < 0.0
+                || snap.e2eFps() < 0.0
+                || snap.vramMib() < 0
+                || snap.vramLimitMib() <= 0) {
+            throw new IllegalArgumentException("FPS and VRAM telemetry bounds must be valid");
+        }
         String spdxColor = snap.spdxOk() ? PASS_FG_HEX : FAIL_HEX;
         String smColor = snap.smOk() ? PASS_FG_HEX : FAIL_HEX;
         String spdxLabel = snap.spdxOk() ? "PASS" : "FAIL";

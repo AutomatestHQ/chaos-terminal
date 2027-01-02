@@ -68,5 +68,17 @@ public final class LongHorizonPipelineHudFormatterTest {
         assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
                 new HudSnapshot(10.0, 10.0, "g", "s", 1000, 4740, Double.POSITIVE_INFINITY, 90.0, true, true)))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(-1.0, 10.0, "g", "s", 1000, 4740, 60.0, 90.0, true, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(10.0, -0.5, "g", "s", 1000, 4740, 60.0, 90.0, true, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(10.0, 10.0, "g", "s", -1, 4740, 60.0, 90.0, true, true)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> LongHorizonPipelineHudFormatter.formatDrawer(
+                new HudSnapshot(10.0, 10.0, "g", "s", 1000, 0, 60.0, 90.0, true, true)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

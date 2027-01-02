@@ -36,6 +36,16 @@ public final class WebShotScreeningAndDeterminismHudFrameTest {
                 new WebShotScreeningAndDeterminismHudFrame("cloud_vm_cpu", 60, 0, 2048, 0, "   ");
         assertThat(blank.isAccentCompliant()).isFalse();
         assertThat(blank.isHealthy()).isFalse();
+
+        WebShotScreeningAndDeterminismHudFrame bareHex =
+                new WebShotScreeningAndDeterminismHudFrame("cloud_vm_cpu", 60, 0, 2048, 0, "C4162A");
+        assertThat(bareHex.isAccentCompliant()).isFalse();
+        assertThat(bareHex.isHealthy()).isFalse();
+
+        WebShotScreeningAndDeterminismHudFrame blankProfile =
+                new WebShotScreeningAndDeterminismHudFrame("   ", 60, 0, 2048, 0, "#C4162A");
+        assertThat(blankProfile.isHealthy()).isFalse();
+        assertThat(blankProfile.formatCompactLine()).startsWith("WEBSHOT WARN ");
     }
 
     @Test

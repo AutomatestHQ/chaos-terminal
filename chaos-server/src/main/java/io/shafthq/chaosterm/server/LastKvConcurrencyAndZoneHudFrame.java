@@ -49,6 +49,10 @@ public final class LastKvConcurrencyAndZoneHudFrame {
         }
         boolean healthy = snap.spdxAndPatchClean()
                 && !snap.coldPrefillCliff()
+                && snap.activeAgents() >= 0
+                && snap.totalAgents() >= 0
+                && snap.activeAgents() <= snap.totalAgents()
+                && snap.fullKvWallBatch() >= 0
                 && Double.isFinite(snap.kibPerToken())
                 && snap.kibPerToken() >= 0.0
                 && snap.vramMib() >= 0

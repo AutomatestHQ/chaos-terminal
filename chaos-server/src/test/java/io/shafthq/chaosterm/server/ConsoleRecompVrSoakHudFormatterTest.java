@@ -97,5 +97,33 @@ public final class ConsoleRecompVrSoakHudFormatterTest {
         String dirty = "hi\u0007\u001B[31m\u001B]52;c;AAAA\u0007\u001BP+q544e\u001B\\"
                 + "\u0090dcs\u009C\u2728world\u2B50\u202E\u2028\u2029\u061C";
         assertThat(ConsoleRecompVrSoakHudFormatter.sanitizeText(dirty)).isEqualTo("hiworld");
+
+        // Surrogate pair and trailing ZWJ at ellipsis boundary are trimmed safely without split surrogates.
+        String surrogateStub = "aaaaaaaaaaaaaaa\uD83D\uDE00\u200Dtail";
+        String clamped = ConsoleRecompVrSoakHudFormatter.formatHud(new HudSnapshot(
+                "HOST_RELAY", 2, 0, "OK", surrogateStub, 0L, 2000, "PASS",
+                ConsoleRecompVrSoakHudFormatter.COLOR_OK, 24));
+        String inner = clamped.substring(
+                ConsoleRecompVrSoakHudFormatter.DEC2026_BEGIN.length(),
+                clamped.length() - ConsoleRecompVrSoakHudFormatter.DEC2026_END.length());
+        for (String line : inner.split("\n")) {
+            assertThat(line.length()).isLessThanOrEqualTo(24);
+            assertThat(line).doesNotContain("\uFFFD");
+            assertThat(line.endsWith("\u200D...")).isFalse();
+            for (int i = 0; i < line.length(); i++) {
+                if (Character.isHighSurrogate(line.charAt(i))) {
+                    assertThat(i + 1).isLessThan(line.length());
+                    assertThat(Character.isLowSurrogate(line.charAt(i + 1))).isTrue();
+                }
+            }
+        }
+        assertThat(clamped.getBytes(StandardCharsets.UTF_8).length)
+                .isLessThanOrEqualTo(ConsoleRecompVrSoakHudFormatter.MAX_HUD_BYTES);
+
+        String zwjAtCut = "aaaaaaaaaaaaaaa\u200Dtail";
+        String zwjClamped = ConsoleRecompVrSoakHudFormatter.formatHud(new HudSnapshot(
+                "HOST_RELAY", 2, 0, "OK", zwjAtCut, 0L, 2000, "PASS",
+                ConsoleRecompVrSoakHudFormatter.COLOR_OK, 24));
+        assertThat(zwjClamped).doesNotContain("\u200D...");
     }
 }
