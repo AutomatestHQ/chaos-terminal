@@ -53,7 +53,8 @@ final class CaliberQrScannerTests: XCTestCase {
             "chaosterm://pair/v1?tls=TLSv1.2&serverSpki=\(sampleSpkiA)&host=192.0.2.42",
             "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=deadbeef&host=192.0.2.42",
             "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&host=192.0.2.42&token=nope",
-            "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&host=192.0.2.42\n",
+            "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&host=192.0.2.42\n&port=9443",
+            "chaosterm://pair/v1?tls=TLSv1.3&serverSpki=\(sampleSpkiA)&host=192.0.2.42&name=%1B%5B31mFake",
         ]
 
         var timestamp = 1.0
