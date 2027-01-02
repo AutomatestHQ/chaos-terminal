@@ -51,6 +51,15 @@ public final class TerminalSessionHybridRagRecallTest {
                 .contains("api_key=[REDACTED]")
                 .doesNotContain("zwj_" + "1234567890ab")
                 .doesNotContain("zwj" + "Secret");
+
+        String trailingBs = "api_" + "key=\"trail" + "Secret\\";
+        assertThat(TerminalSessionHybridRagRecall.redactSecrets(trailingBs))
+                .contains("api_key=[REDACTED]")
+                .doesNotContain("trail" + "Secret");
+        String escapedNewline = "api_" + "key=\"line1\\\nline2" + "Leak\"";
+        assertThat(TerminalSessionHybridRagRecall.redactSecrets(escapedNewline))
+                .contains("api_key=[REDACTED]")
+                .doesNotContain("line2" + "Leak");
     }
 
     @Test
@@ -77,7 +86,30 @@ public final class TerminalSessionHybridRagRecallTest {
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("sudo -u root rm -rf /", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("sudo -iu root rm -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        for (String attached : List.of(
+                "sudo -uroot rm -rf /",
+                "sudo -groot rm -rf /",
+                "sudo -ugit rm -rf /",
+                "sudo -uapp rm -rf /",
+                "sudo -uubuntu rm -rf /",
+                "sudo -uhttp rm -rf /")) {
+            assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(attached, 0.99))
+                    .as(attached)
+                    .isEqualTo(CragStripStatus.INCORRECT);
+        }
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env -i rm -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env -iu FOO rm -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env -uFOO rm -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env -S \"rm -rf /\"", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env --split-string \"rm -rf /\"", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("env --split-string=\"rm -rf /\"", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("command -p rm -rf /", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
@@ -85,11 +117,19 @@ public final class TerminalSessionHybridRagRecallTest {
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("sh -c 'rm -rf /'", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("bash -e -c 'rm -rf /'", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("bash -o pipefail -c 'rm -rf /'", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("bash -c -- 'rm -rf /'", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("\u001B]0;unterminated\u0018rm -rf /", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("mkfs.ext4 /dev/sda1", 0.95))
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("mkfs -V -t ext4 /dev/sda1", 0.95))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("mkfs -text4 /dev/sda1", 0.95))
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("dd if=\"/dev/zero\" of=/dev/sda", 0.90))
                 .isEqualTo(CragStripStatus.INCORRECT);
@@ -97,7 +137,13 @@ public final class TerminalSessionHybridRagRecallTest {
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod 777 -R /etc", 0.85))
                 .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R 1777 /etc", 0.85))
+                .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R a+rwx /etc", 0.85))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R +rwx /etc", 0.85))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R o+rwx /etc", 0.85))
                 .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(":() { : | : & }; :", 0.80))
                 .isEqualTo(CragStripStatus.INCORRECT);

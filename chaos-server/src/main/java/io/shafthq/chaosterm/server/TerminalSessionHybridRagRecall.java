@@ -35,18 +35,20 @@ public final class TerminalSessionHybridRagRecall {
             "(?i)bearer\\s+[A-Za-z0-9._\\-+/=]{12,}");
     private static final Pattern SECRET_KV_PATTERN = Pattern.compile(
             "(?i)(api[_-]?key|token|password|passwd)[\"']?\\s*[=:]\\s*"
-                    + "(?:\"(?:\\\\.|[^\"\\\\])*+(?:\"|$)|'(?:\\\\.|[^'\\\\])*+(?:'|$)|[^\\s\"',}]+)");
+                    + "(?:\"(?:\\\\(?:.|\\R|$)|[^\"\\\\])*+(?:\"|$)"
+                    + "|'(?:\\\\(?:.|\\R|$)|[^'\\\\])*+(?:'|$)"
+                    + "|[^\\s\"',}]+)");
 
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
     private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n()]+");
-    private static final Pattern CHMOD_OCTAL_777 = Pattern.compile("0*777");
-    private static final Pattern CHMOD_SYMBOLIC_ALL_RWX = Pattern.compile("(?i)(?:a|ugo)[+=]rwx");
+    private static final Pattern CHMOD_OCTAL_777 = Pattern.compile("0*[0-7]?777");
+    private static final Pattern CHMOD_SYMBOLIC_ALL_RWX = Pattern.compile("(?i)[augo]*[+=]rwx");
     private static final Set<String> SUDO_ARG_FLAGS = Set.of(
             "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U",
             "--user", "--group", "--host", "--prompt", "--role", "--type");
     private static final Set<String> ENV_ARG_FLAGS = Set.of(
-            "-u", "-C", "-S", "--unset", "--chdir", "--split-string");
+            "-u", "-C", "--unset", "--chdir");
     private static final Set<String> SHELL_NAMES = Set.of("sh", "bash", "dash", "zsh");
 
     private static final Pattern NON_TOKEN_SPLIT = Pattern.compile("[^a-z0-9]+");
@@ -179,10 +181,7 @@ public final class TerminalSessionHybridRagRecall {
                     if ("--".equals(opt)) {
                         break;
                     }
-                    if ((SUDO_ARG_FLAGS.contains(opt)
-                            || (opt.length() > 2 && opt.charAt(1) != '-'
-                                    && SUDO_ARG_FLAGS.contains("-" + opt.charAt(opt.length() - 1))))
-                            && idx < tokens.length) {
+                    if (optionTakesSeparateArg(opt, SUDO_ARG_FLAGS) && idx < tokens.length) {
                         idx++;
                     }
                 }
@@ -195,7 +194,22 @@ public final class TerminalSessionHybridRagRecall {
                     if ("--".equals(opt)) {
                         break;
                     }
-                    if (ENV_ARG_FLAGS.contains(opt) && idx < tokens.length) {
+                    if (opt.startsWith("--split-string=")) {
+                        String rest = opt.substring("--split-string=".length());
+                        if (!rest.isEmpty()) {
+                            tokens[--idx] = rest;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (!opt.startsWith("--")) {
+                        String unwrapped = unwrapEnvSplitFlag(opt);
+                        if (unwrapped != null) {
+                            tokens[--idx] = unwrapped;
+                            break;
+                        }
+                    }
+                    if (optionTakesSeparateArg(opt, ENV_ARG_FLAGS) && idx < tokens.length) {
                         idx++;
                     }
                 }
@@ -211,10 +225,32 @@ public final class TerminalSessionHybridRagRecall {
                 }
                 continue;
             }
-            if (SHELL_NAMES.contains(base) && idx + 1 < tokens.length
-                    && tokens[idx + 1].startsWith("-") && tokens[idx + 1].indexOf('c') >= 1) {
-                idx += 2;
-                continue;
+            if (SHELL_NAMES.contains(base)) {
+                int scan = idx + 1;
+                boolean foundC = false;
+                while (scan < tokens.length && tokens[scan].startsWith("-")) {
+                    String opt = tokens[scan++];
+                    if ("--".equals(opt)) {
+                        break;
+                    }
+                    if ("-o".equals(opt)) {
+                        if (scan < tokens.length) {
+                            scan++;
+                        }
+                        continue;
+                    }
+                    if (!opt.startsWith("--") && opt.indexOf('c') >= 1) {
+                        foundC = true;
+                        if (scan < tokens.length && "--".equals(tokens[scan])) {
+                            scan++;
+                        }
+                        break;
+                    }
+                }
+                if (foundC) {
+                    idx = scan;
+                    continue;
+                }
             }
             if (tokens[idx].indexOf('=') > 0 && !tokens[idx].startsWith("-")) {
                 idx++;
@@ -299,7 +335,7 @@ public final class TerminalSessionHybridRagRecall {
         if ("mkfs".equals(baseCmd)) {
             for (int i = idx + 1; i < tokens.length; i++) {
                 String tok = tokens[i].toLowerCase(Locale.ROOT);
-                if ("-t".equals(tok) || "--type".equals(tok) || tok.startsWith("--type=")) {
+                if (tok.startsWith("-t") || "--type".equals(tok) || tok.startsWith("--type=")) {
                     return true;
                 }
             }
@@ -314,6 +350,34 @@ public final class TerminalSessionHybridRagRecall {
             return false;
         }
         return false;
+    }
+
+    private static boolean optionTakesSeparateArg(String opt, Set<String> argFlags) {
+        if (opt.startsWith("--")) {
+            return argFlags.contains(opt);
+        }
+        if (!opt.startsWith("-") || opt.length() < 2) {
+            return false;
+        }
+        for (int j = 1; j < opt.length(); j++) {
+            if (argFlags.contains("-" + opt.charAt(j))) {
+                return j == opt.length() - 1;
+            }
+        }
+        return false;
+    }
+
+    private static String unwrapEnvSplitFlag(String opt) {
+        for (int j = 1; j < opt.length(); j++) {
+            char ch = opt.charAt(j);
+            if (ENV_ARG_FLAGS.contains("-" + ch)) {
+                return null;
+            }
+            if (ch == 'S') {
+                return j + 1 < opt.length() ? opt.substring(j + 1) : null;
+            }
+        }
+        return null;
     }
 
     private static String baseCommandName(String token) {
