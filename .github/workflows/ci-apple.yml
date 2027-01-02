@@ -63,7 +63,7 @@ jobs:
         run: |
           python3 scripts/ci/check_xtool_ios_bundle.py
           python3 scripts/test_provisioning_parity.py
-          swift test --package-path apple-client/CaliberTerminalKit
+          python3 -c 'import subprocess, sys; subprocess.run(["swift", "test", "--package-path", "apple-client/CaliberTerminalKit", "--verbose"], check=True, timeout=180)'
           swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
 
       - name: Publish CI & Security Proof Metrics to Job Summary
@@ -180,3 +180,54 @@ jobs:
               assert exec_name and f"Payload/ChaosTerminalApp.app/{exec_name}" in names, exec_name
           print("OK: Advisory macOS xtool .ipa verification passed")
           EOF
+          mkdir -p "$RUNNER_TEMP/ios-ipa-out"
+          cp "$IPA_SRC" "$RUNNER_TEMP/ios-ipa-out/chaos-terminal-ci-ios-unsigned.ipa"
+
+      - name: Upload Verified Unsigned iOS .ipa Artifact for BrowserStack Smoke
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-terminal-ci-ios-unsigned-ipa
+          path: ${{ runner.temp }}/ios-ipa-out/chaos-terminal-ci-ios-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  browserstack-ios-smoke:
+    name: Advisory BrowserStack Real iOS Device Smoke (#268, #419, #420)
+    needs: macos-nightly-parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Download Verified Unsigned iOS .ipa Artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: chaos-terminal-ci-ios-unsigned-ipa
+          path: ${{ runner.temp }}/bs-ipa
+
+      - name: Verify ChaosTerminalApp .ipa on Real BrowserStack iOS Device
+        env:
+          BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+          BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+          IS_PRIMARY_REPO: ${{ github.repository == 'AutomatestHQ/chaos-terminal' }}
+        run: |
+          set -euo pipefail
+          IPA_PATH="$RUNNER_TEMP/bs-ipa/chaos-terminal-ci-ios-unsigned.ipa"
+          test -f "$IPA_PATH"
+          EXTRA_ARGS=()
+          if [ "${IS_PRIMARY_REPO:-false}" != "true" ]; then
+            EXTRA_ARGS+=(--allow-missing-credentials)
+          fi
+          python3 scripts/ci/verify_ios_browserstack.py \
+            --ipa "$IPA_PATH" \
+            --build-name "ci-apple-${GITHUB_RUN_ID:-local}" \
+            "${EXTRA_ARGS[@]}"

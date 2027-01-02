@@ -5,7 +5,7 @@ Zero external dependencies (Python 3.10+ stdlib only). Supports Linux, macOS, Wi
 Choices:
   [1] Companion Server
   [2] Signed Android APK
-  [3] Signed iOS IPA (UI Preview)
+  [3] Signed iOS IPA
   [4] Companion + APK
   [5] All
 """
@@ -45,13 +45,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CHOICE_LABELS: dict[str, str] = {
     "1": "Companion Server",
     "2": "Signed Android APK",
-    "3": "Signed iOS IPA (UI Preview)",
+    "3": "Signed iOS IPA",
     "4": "Companion + APK",
     "5": "All",
 }
-IOS_UI_PREVIEW_WARNING = (
-    "WARNING: iOS client is currently UI Preview (no live daemon TLS 1.3 transport yet; "
-    "see #418 pairing URI parity & #419 live transport epic)."
+IOS_TRANSPORT_NOTE = (
+    "iOS client uses live SPKI-pinned TLS 1.3 WebSocket transport and native QR camera pairing "
+    "(chaosterm://pair/v1; see #418, #419, #420)."
 )
 XTOOL_ERROR_20970_NOTE = (
     "Troubleshooting: if 'xtool auth' password sign-in fails with Apple error -20970, "
@@ -390,7 +390,7 @@ def build_execution_plan(
         steps.append(apk_step)
 
     if "ipa" in components:
-        guidance.append(IOS_UI_PREVIEW_WARNING)
+        guidance.append(IOS_TRANSPORT_NOTE)
         guidance.extend(_platform_usb_guidance(plat))
         guidance.append(XTOOL_ERROR_20970_NOTE)
         xtool_exec = ["wsl.exe", "xtool"] if plat == "windows" else ["xtool"]
@@ -697,7 +697,7 @@ def main(
     else:
         print(f"[install-and-sign] status={result['status']} platform={plat} choice=[{choice}] {CHOICE_LABELS[choice]}")
         if choice in ("3", "5"):
-            print(f"[install-and-sign] {IOS_UI_PREVIEW_WARNING}")
+            print(f"[install-and-sign] {IOS_TRANSPORT_NOTE}")
         for idx, step in enumerate(plan["steps"], start=1):
             print(f"  {idx}. [{step['component']}] {step['summary']}")
         if result.get("error"):

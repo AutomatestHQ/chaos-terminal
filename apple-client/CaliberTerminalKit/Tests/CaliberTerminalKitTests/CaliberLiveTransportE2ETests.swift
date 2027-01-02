@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import XCTest
 @testable import CaliberTerminalKit
 
@@ -22,7 +27,7 @@ import threading
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 def parse_args(argv):
-    opts = {"cert": None, "key": None, "log": None, "tls12_only": False}
+    opts = {"cert": None, "key": None, "log": None, "tls12_only": False, "stall_auth": False}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -37,6 +42,9 @@ def parse_args(argv):
             i += 2
         elif a == "--tls12-only":
             opts["tls12_only"] = True
+            i += 1
+        elif a == "--stall-auth":
+            opts["stall_auth"] = True
             i += 1
         else:
             i += 1
@@ -123,9 +131,10 @@ def log_frame(log_lock, log_path, obj):
             fh.write(json.dumps(obj, separators=(",", ":")) + "\n")
             fh.flush()
 
-def handle_client(raw_conn, ctx, log_lock, log_path):
+def handle_client(raw_conn, ctx, log_lock, log_path, stall_auth=False):
     conn = None
     try:
+        raw_conn.settimeout(10.0)
         conn = ctx.wrap_socket(raw_conn, server_side=True)
         conn.settimeout(15.0)
         hdr = read_http_headers(conn)
@@ -173,6 +182,8 @@ def handle_client(raw_conn, ctx, log_lock, log_path):
             mtype = msg.get("type")
             req_id = msg.get("requestId")
             if mtype == "AUTH_HELLO":
+                if stall_auth:
+                    continue
                 reply = {
                     "type": "AUTH_OK",
                     "requestId": req_id,
@@ -300,7 +311,11 @@ def main():
                     client, _addr = srv.accept()
                 except OSError:
                     break
-                t = threading.Thread(target=handle_client, args=(client, ctx, log_lock, opts["log"]), daemon=True)
+                t = threading.Thread(
+                    target=handle_client,
+                    args=(client, ctx, log_lock, opts["log"], opts["stall_auth"]),
+                    daemon=True,
+                )
                 t.start()
     except SystemExit:
         pass
@@ -414,7 +429,7 @@ if __name__ == "__main__":
         private let stopPipe: Pipe
         private let outPipe: Pipe
 
-        init(cert: EphemeralCertBundle, tls12Only: Bool = false) throws {
+        init(cert: EphemeralCertBundle, tls12Only: Bool = false, stallAuth: Bool = false) throws {
             self.scriptUrl = cert.dir.appendingPathComponent("ws_server.py")
             self.logUrl = cert.dir.appendingPathComponent("received_\(UUID().uuidString).jsonl")
             FileManager.default.createFile(atPath: logUrl.path, contents: Data())
@@ -425,6 +440,9 @@ if __name__ == "__main__":
             var args = ["python3", "-u", scriptUrl.path, "--cert", cert.certPem.path, "--key", cert.keyPem.path, "--log", logUrl.path]
             if tls12Only {
                 args.append("--tls12-only")
+            }
+            if stallAuth {
+                args.append("--stall-auth")
             }
             proc.arguments = args
             let inPipe = Pipe()
@@ -483,6 +501,15 @@ if __name__ == "__main__":
             try? outPipe.fileHandleForReading.close()
             if process.isRunning {
                 process.terminate()
+                let deadline = Date().addingTimeInterval(2.0)
+                while process.isRunning && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if process.isRunning {
+                    #if canImport(Darwin) || canImport(Glibc)
+                    _ = kill(process.processIdentifier, SIGKILL)
+                    #endif
+                }
             }
             process.waitUntilExit()
         }
@@ -1253,6 +1280,36 @@ if __name__ == "__main__":
         server.stop()
         let frames = try server.receivedFrames()
         XCTAssertFalse(frames.contains { ($0["type"] as? String) == "AUTH_HELLO" })
+    }
+
+    func testLoopbackTls13StalledAuthTimesOutFailClosed() async throws {
+        let cert = try EphemeralCertBundle(isCa: false)
+        defer { cert.cleanup() }
+        let server = try LoopbackWsServer(cert: cert, stallAuth: true)
+        defer { server.stop() }
+
+        let client = CaliberLiveTransportClient(
+            channelFactory: { Self.makeChannel() },
+            authTimeoutSeconds: 0.6
+        )
+        let profile = CaliberPersistedHostProfile(
+            hostId: "stall-auth-e2e",
+            displayName: "Stalled Auth Daemon",
+            lanHost: "127.0.0.1",
+            lanPort: server.port,
+            currentSpkiSha256Hex: cert.spkiSha256Hex
+        )
+
+        do {
+            try await client.connect(profile: profile, preference: .lanOnly)
+            XCTFail("Expected auth timeout error")
+        } catch let err as CaliberTransportError {
+            XCTAssertEqual(err, .timeout)
+            XCTAssertEqual(err.redactedErrorCode, "Timeout")
+        }
+
+        let snap = await client.currentSnapshot()
+        XCTAssertEqual(snap.state, .offline(errorCode: "Timeout"))
     }
 
     func testSpkiVerifierRejectsCaCertMultiCertChainAndMalformedDer() throws {

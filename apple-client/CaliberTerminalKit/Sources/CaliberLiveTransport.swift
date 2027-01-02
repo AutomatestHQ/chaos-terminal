@@ -2,6 +2,9 @@ import Foundation
 #if canImport(Security)
 import Security
 #endif
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 #if canImport(Network)
 import Network
 #endif
@@ -666,16 +669,25 @@ public enum CaliberSpkiPinVerifier {
 #if canImport(Security)
 /// Keychain lookup for enrolled mTLS client identity strictly requiring AfterFirstUnlockThisDeviceOnly.
 public enum CaliberKeychainClientIdentityStore {
+    private static func applyNonInteractiveQueryOptions(_ query: inout [String: Any]) {
+        #if canImport(LocalAuthentication)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        #endif
+    }
+
     public static func loadClientIdentity(label: String) -> SecIdentity? {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassIdentity,
             kSecAttrLabel as String: trimmed,
             kSecReturnRef as String: true,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        applyNonInteractiveQueryOptions(&query)
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let dict = result as? [String: Any] else {
@@ -697,12 +709,13 @@ public enum CaliberKeychainClientIdentityStore {
         guard keyStatus == errSecSuccess, let privKey = privateKey else {
             return nil
         }
-        let keyQuery: [String: Any] = [
+        var keyQuery: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecValueRef as String: privKey,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        applyNonInteractiveQueryOptions(&keyQuery)
         var keyResult: CFTypeRef?
         let keyQueryStatus = SecItemCopyMatching(keyQuery as CFDictionary, &keyResult)
         guard keyQueryStatus == errSecSuccess,
@@ -1850,23 +1863,36 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
             self.isClosed = false
         }
 
-        try await awaitReady(connection: conn)
+        let handshakeTimedOut = OnceFlag()
+        let handshakeDeadline = DispatchWorkItem { [weak self] in
+            guard handshakeTimedOut.tryAcquire() else { return }
+            self?.recordPinError(.timeout)
+            conn.cancel()
+        }
+        queue.asyncAfter(deadline: .now() + connectTimeoutSeconds, execute: handshakeDeadline)
+        defer { handshakeDeadline.cancel() }
 
-        let wsKey = CaliberRfc6455Codec.generateWebSocketKey()
-        let expectedAccept = CaliberRfc6455Codec.expectedAcceptHeader(for: wsKey)
-        let upgradeBytes = try CaliberRfc6455Codec.buildUpgradeRequest(
-            host: cleanHost,
-            port: target.port,
-            path: target.wsPath,
-            webSocketKey: wsKey
-        )
-        try await sendRaw(upgradeBytes, on: conn)
-
-        let headerBytes = try await readHttpUpgradeHeaders(on: conn)
         do {
+            try await awaitReady(connection: conn)
+
+            let wsKey = CaliberRfc6455Codec.generateWebSocketKey()
+            let expectedAccept = CaliberRfc6455Codec.expectedAcceptHeader(for: wsKey)
+            let upgradeBytes = try CaliberRfc6455Codec.buildUpgradeRequest(
+                host: cleanHost,
+                port: target.port,
+                path: target.wsPath,
+                webSocketKey: wsKey
+            )
+            try await sendRaw(upgradeBytes, on: conn)
+
+            let headerBytes = try await readHttpUpgradeHeaders(on: conn)
             try CaliberRfc6455Codec.validateUpgradeResponse(headerBytes, expectedAccept: expectedAccept)
         } catch {
+            let timedOut = (currentPinError() == .timeout)
             await close()
+            if timedOut {
+                throw CaliberTransportError.timeout
+            }
             throw error
         }
     }
@@ -2088,6 +2114,11 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
 
     private func sendRaw(_ data: Data, on conn: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let canSend = withLock { !isClosed && connection === conn }
+            guard canSend else {
+                cont.resume(throwing: CaliberTransportError.notConnected)
+                return
+            }
             conn.send(content: data, completion: .contentProcessed { error in
                 if error != nil {
                     cont.resume(throwing: CaliberTransportError.handshakeFailed("Socket write failed"))
@@ -2100,6 +2131,11 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
 
     private func receiveRaw(on conn: NWConnection) async throws -> Data? {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
+            let canReceive = withLock { !isClosed && connection === conn }
+            guard canReceive else {
+                cont.resume(returning: nil)
+                return
+            }
             conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
                 if error != nil {
                     cont.resume(throwing: CaliberTransportError.handshakeFailed("Socket read failed"))
@@ -2171,6 +2207,7 @@ public enum CaliberTransportEvent: Sendable, Equatable {
 public actor CaliberLiveTransportClient {
     private let channelFactory: @Sendable () -> CaliberWebSocketChannel
     private let onEvent: @Sendable (CaliberTransportEvent) -> Void
+    private let authTimeoutSeconds: TimeInterval
     private var reconnectMachine = CaliberReconnectStateMachine()
     private var sessions: [CaliberWsSessionSummary] = []
     private var activeChannel: CaliberWebSocketChannel?
@@ -2181,16 +2218,22 @@ public actor CaliberLiveTransportClient {
 
     public init(
         channelFactory: @escaping @Sendable () -> CaliberWebSocketChannel,
+        authTimeoutSeconds: TimeInterval = 10.0,
         onEvent: @escaping @Sendable (CaliberTransportEvent) -> Void = { _ in }
     ) {
         self.channelFactory = channelFactory
+        self.authTimeoutSeconds = max(0.2, authTimeoutSeconds)
         self.onEvent = onEvent
     }
 
     #if canImport(Network) && canImport(Security)
     @available(iOS 15, macOS 12, *)
-    public init(onEvent: @escaping @Sendable (CaliberTransportEvent) -> Void = { _ in }) {
+    public init(
+        authTimeoutSeconds: TimeInterval = 10.0,
+        onEvent: @escaping @Sendable (CaliberTransportEvent) -> Void = { _ in }
+    ) {
         self.channelFactory = { CaliberNwTlsWebSocketChannel() }
+        self.authTimeoutSeconds = max(0.2, authTimeoutSeconds)
         self.onEvent = onEvent
     }
     #endif
@@ -2454,15 +2497,54 @@ public actor CaliberLiveTransportClient {
         try await channel.send(text: encoded)
     }
 
+    private final class AuthTimeoutFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var expired = false
+
+        func markExpired() {
+            lock.lock()
+            expired = true
+            lock.unlock()
+        }
+
+        var isExpired: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return expired
+        }
+    }
+
     private func awaitAuthResponse(
         on channel: CaliberWebSocketChannel,
         expectedGeneration: UInt64
     ) async throws -> CaliberWsEnvelope {
+        let timeoutFlag = AuthTimeoutFlag()
+        let timeoutNs = UInt64(authTimeoutSeconds * 1_000_000_000.0)
+        let watchdog = Task {
+            try? await Task.sleep(nanoseconds: timeoutNs)
+            guard !Task.isCancelled else { return }
+            timeoutFlag.markExpired()
+            await channel.close()
+        }
+        defer { watchdog.cancel() }
+
         while true {
             guard expectedGeneration == generation else {
                 throw CaliberTransportError.connectionClosed
             }
-            guard let text = try await channel.receive() else {
+            let text: String?
+            do {
+                text = try await channel.receive()
+            } catch {
+                if timeoutFlag.isExpired {
+                    throw CaliberTransportError.timeout
+                }
+                throw error
+            }
+            if timeoutFlag.isExpired {
+                throw CaliberTransportError.timeout
+            }
+            guard let text else {
                 throw CaliberTransportError.connectionClosed
             }
             guard expectedGeneration == generation else {

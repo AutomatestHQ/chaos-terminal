@@ -2,6 +2,9 @@ import Foundation
 #if canImport(Security)
 import Security
 #endif
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 #if canImport(Network)
 import Network
 #endif
@@ -147,14 +150,23 @@ public protocol CaliberKeychainBackend: AnyObject, Sendable {
 public final class CaliberSecurityKeychainBackend: CaliberKeychainBackend, @unchecked Sendable {
     public init() {}
 
+    private static func applyNonInteractiveOptions(_ query: inout [String: Any]) {
+        #if canImport(LocalAuthentication)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        #endif
+    }
+
     public func readData(service: String, account: String) -> CaliberKeychainDataResult {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+        Self.applyNonInteractiveOptions(&query)
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecInteractionNotAllowed {
@@ -182,11 +194,12 @@ public final class CaliberSecurityKeychainBackend: CaliberKeychainBackend, @unch
             return .failure(osStatus: errSecParam)
         }
         // Always apply AfterFirstUnlockThisDeviceOnly to prevent accessibility downgrade.
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        Self.applyNonInteractiveOptions(&query)
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -199,13 +212,14 @@ public final class CaliberSecurityKeychainBackend: CaliberKeychainBackend, @unch
             return .temporarilyLocked(osStatus: updateStatus)
         }
         if updateStatus == errSecItemNotFound {
-            let addAttributes: [String: Any] = [
+            var addAttributes: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
                 kSecAttrAccount as String: account,
                 kSecValueData as String: data,
                 kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             ]
+            Self.applyNonInteractiveOptions(&addAttributes)
             let addStatus = SecItemAdd(addAttributes as CFDictionary, nil)
             if addStatus == errSecSuccess {
                 return .saved
@@ -219,11 +233,12 @@ public final class CaliberSecurityKeychainBackend: CaliberKeychainBackend, @unch
     }
 
     public func deleteData(service: String, account: String) -> CaliberKeychainWriteResult {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        Self.applyNonInteractiveOptions(&query)
         let status = SecItemDelete(query as CFDictionary)
         if status == errSecSuccess || status == errSecItemNotFound {
             return .saved

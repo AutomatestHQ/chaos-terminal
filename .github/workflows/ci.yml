@@ -100,6 +100,8 @@ jobs:
             scripts/test_check_xtool_ios_bundle.py \
             scripts/ci/verify_ios_demo_video.py \
             scripts/test_verify_ios_demo_video.py \
+            scripts/ci/verify_ios_browserstack.py \
+            scripts/test_verify_ios_browserstack.py \
             scripts/install_and_sign.py \
             scripts/test_install_and_sign.py \
             scripts/release/release_contract.py \
@@ -132,6 +134,7 @@ jobs:
           python scripts/test_check_xtool_ios_bundle.py
           python scripts/ci/check_xtool_ios_bundle.py
           python scripts/test_verify_ios_demo_video.py
+          python scripts/test_verify_ios_browserstack.py
           python scripts/test_install_and_sign.py
           python scripts/test_release_contract.py
           python scripts/ci_governance_gate.py --all
