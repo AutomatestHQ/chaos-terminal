@@ -160,7 +160,13 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"raw-jwt-slash", "Authorization: " + jwt + "/" + tail, "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
             {"raw-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED]", "Authorization: [REDACTED_SECRET]"},
             {"cookie-idempotent", "Cookie: session=sessVal999", "Cookie: [REDACTED]", "Cookie: [REDACTED_SECRET]"},
-            {"digest-idempotent", "Authorization: Digest username=\"alice\", response=\"deadbeef\"", "Authorization: Digest [REDACTED]", "Authorization: Digest [REDACTED_SECRET]"}
+            {"digest-idempotent", "Authorization: Digest username=\"alice\", response=\"deadbeef\"", "Authorization: Digest [REDACTED]", "Authorization: Digest [REDACTED_SECRET]"},
+            // R1 P1-1 & P1-2 regressions across both HUD and OCR scrubbers
+            {"json-bare-bearer-esc-quote", "{\"msg\": \"Bearer " + sk + "\\\"" + tail + "\"}", "{\"msg\": \"Bearer [REDACTED]\"}", "{\"msg\": \"Bearer [REDACTED_SECRET]\"}"},
+            {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"Bearer [REDACTED]\\\"}" , "{\\\"msg\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"} ,
+            {"single-quoted-bare-bearer-esc", "curl -H 'Bearer " + sk + "\\'" + tail + "'", "curl -H 'Bearer [REDACTED]'", "curl -H 'Bearer [REDACTED_SECRET]'"},
+            {"raw-compound-slash-ok", "Authorization: abc12345/" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"},
+            {"raw-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);

@@ -377,7 +377,24 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"bracketed-cookie-idempotent", "[Cookie: session=sessVal999]", "[Cookie: [KEY]]"},
             {"set-cookie-idempotent", "Set-Cookie: sid=tok999; HttpOnly", "Set-Cookie: [KEY]"},
             {"digest-idempotent", "Authorization: Digest username=\"alice\", response=\"deadbeef\"", "Authorization: Digest [KEY]"},
-            {"esc-json-unquoted-bearer", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY]\\\"}"}
+            {"esc-json-unquoted-bearer", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY]\\\"}"} ,
+            // R1 P1-1: standalone quoted / escaped-JSON / single-quoted Bearer tails
+            {"json-bare-bearer-esc-quote", "{\"msg\": \"Bearer " + sk + "\\\"" + tail + "\"}", "{\"msg\": \"Bearer [KEY]\"}"},
+            {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"Bearer [KEY]\\\"}"} ,
+            {"single-quoted-bare-bearer-esc", "curl -H 'Bearer " + sk + "\\'" + tail + "'", "curl -H 'Bearer [KEY]'"},
+            {"unquoted-bare-bearer-mid-esc-json", "{\\\"msg\\\": \\\"x Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"x Bearer [KEY]\\\"}"} ,
+            {"unquoted-bare-bearer-even-bs", "{\"msg\": \"x Bearer " + sk + "\\\\\", \"ok\": true}", "{\"msg\": \"x Bearer [KEY]\", \"ok\": true}"},
+            // R1 P1-2: short prefixed keys and / / + compound tokens in schemeless Authorization
+            {"raw-auth-short-sk-slash-ok", "Authorization: sk-" + "abcd/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-sk-ok", "Authorization: sk-" + "abcd ok", "Authorization: [KEY] ok"},
+            {"raw-auth-7char-sk-slash-ok", "Authorization: sk-" + "1234567/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-ghp-slash-ok", "Authorization: ghp_" + "abcd/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-short-akia-slash-ok", "Authorization: AK" + "IA1234/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-compound-slash-ok", "Authorization: abc12345/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [KEY] ok"},
+            // R1 P2-1: distinct keyTag vs headerTag with PEM inside Cookie / Digest (zero ]] doubling)
+            {"cookie-pem-distinct-tags", "Cookie: -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Cookie: [KEY]"},
+            {"digest-pem-distinct-tags", "Authorization: Digest -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Authorization: Digest [KEY]"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");

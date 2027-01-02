@@ -193,7 +193,21 @@ public final class TerminalSessionHybridRagRecallTest {
             {"raw-auth-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED]"},
             {"cookie-idempotent", "Cookie: sid=sessVal999", "Cookie: [REDACTED]"},
             {"kv-sk-slash-tail", "api_key=" + sk444 + "/" + tail444 + " ok", "api_key=[REDACTED] ok"},
-            {"kv-bearer-sk-slash-tail", "TUNNEL_TOKEN=Bearer " + sk444 + "/" + tail444 + " ok", "TUNNEL_TOKEN=[REDACTED] [REDACTED] ok"}
+            {"kv-bearer-sk-slash-tail", "TUNNEL_TOKEN=Bearer " + sk444 + "/" + tail444 + " ok", "TUNNEL_TOKEN=[REDACTED] [REDACTED] ok"},
+            // R1 P1-1 & P1-2 regressions
+            {"esc-json-tunnel-token-bearer-tail", "{\\\"TUNNEL_TOKEN\\\": \\\"Bearer " + sk444 + "\\\\\\\"" + tail444 + "\\\"}", "{\\\"TUNNEL_TOKEN=[REDACTED]}"},
+            {"esc-json-api-key-bearer-tail", "{\\\"api_key\\\": \\\"Bearer " + sk444 + "\\\\\\\"" + tail444 + "\\\"}", "{\\\"api_key=[REDACTED]}"},
+            {"json-bare-bearer-esc-quote", "{\"msg\": \"Bearer " + sk444 + "\\\"" + tail444 + "\"}", "{\"msg\": \"Bearer [REDACTED]\"}"},
+            {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk444 + "\\\\\\\"" + tail444 + "\\\"}", "{\\\"msg\\\": \\\"Bearer [REDACTED]\\\"}"} ,
+            {"single-quoted-bare-bearer-esc", "curl -H 'Bearer " + sk444 + "\\'" + tail444 + "'", "curl -H 'Bearer [REDACTED]'"},
+            {"raw-auth-short-sk-slash-ok", "Authorization: sk-" + "abcd/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-short-sk-ok", "Authorization: sk-" + "abcd ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-short-sk-slash-kv", "Authorization: sk-" + "abcd/" + tail444 + " status=200 user=alice", "Authorization: [REDACTED] status=200 user=alice"},
+            {"raw-auth-7char-sk-slash-ok", "Authorization: sk-" + "1234567/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-short-ghp-slash-ok", "Authorization: ghp_" + "abcd/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-short-akia-slash-ok", "Authorization: AK" + "IA1234/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-compound-slash-ok", "Authorization: abc12345/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail444 + " ok", "Authorization: [REDACTED] ok"}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
