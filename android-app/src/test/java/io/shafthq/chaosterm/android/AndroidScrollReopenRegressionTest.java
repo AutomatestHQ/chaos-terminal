@@ -217,6 +217,155 @@ public class AndroidScrollReopenRegressionTest {
     }
 
     @Test
+    public void fastLanFullHistoryAttachSetsPendingPausedReplayCommitEvenWithoutFrozenFrame() {
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "hrsd",
+                        "HRSD",
+                        "PTY",
+                        "/tmp",
+                        "/bin/sh",
+                        true,
+                        0,
+                        true,
+                        80,
+                        6);
+        byte[] initialTail =
+                "TAIL_1\r\nTAIL_2\r\nTAIL_3\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(
+                1L, initialTail, "", true, true, true, 80, 6, false, 0L, (long) initialTail.length);
+        model.clearPendingPausedReplayCommit();
+
+        // Simulate fast <16ms LAN full-history attach completing before any UI frame observes holdingFrozen==true.
+        model.armExplicitAttachReplay();
+        StringBuilder fullHist = new StringBuilder();
+        for (int i = 1; i <= 12; i++) {
+            fullHist.append("FULL_HIST_ROW_").append(i).append("\r\n");
+        }
+        byte[] fullBytes = fullHist.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(
+                1L, fullBytes, "", true, false, false, 80, 6, false, 0L, (long) fullBytes.length);
+        model.onWatermarkedReplayComplete(1L, false, (long) fullBytes.length, 80, 6, false);
+
+        Assertions.assertThat(model.isHoldingFrozenViewport()).isFalse();
+        Assertions.assertThat(model.hasPendingPausedReplayCommit()).isTrue();
+
+        // Adapter is scroll-paused for reading in USER_BROWSED_UP; commit bypasses reading pause once.
+        TerminalSessionAdapter.ScrollPauseCoordinator coordinator =
+                new TerminalSessionAdapter.ScrollPauseCoordinator();
+        TerminalSessionAdapter.LayoutStateBridge bridge =
+                new TerminalSessionAdapter.LayoutStateBridge() {
+                    @Override
+                    public boolean isInLayout() {
+                        return false;
+                    }
+
+                    @Override
+                    public boolean isAttachedToWindow() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean postNextFrame(Runnable action) {
+                        action.run();
+                        return true;
+                    }
+                };
+        AtomicInteger commitCount = new AtomicInteger(0);
+        TerminalSessionAdapter.DeferredLayoutCommitMachine machine =
+                new TerminalSessionAdapter.DeferredLayoutCommitMachine(
+                        coordinator,
+                        bridge,
+                        new TerminalSessionAdapter.DeferredLayoutCommitMachine.CommitHooks() {
+                            @Override
+                            public TerminalSessionAdapter.ScrollAnchor capturePreCommitAnchor(
+                                    String committedSessionId, List<StyledLine> committedLines) {
+                                return null;
+                            }
+
+                            @Override
+                            public void onDatasetCommitted(
+                                    TerminalSessionAdapter.ScrollAnchor capturedAnchor,
+                                    List<StyledLine> newCommittedLines,
+                                    boolean wasSessionSwitch,
+                                    boolean wasDeferred) {
+                                commitCount.incrementAndGet();
+                            }
+                        });
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("TAIL_3"))).isTrue();
+        machine.setScrollPaused(true);
+
+        Assertions.assertThat(
+                        machine.submitLinesBypassingReadingPause(
+                                "hrsd", model.snapshotDisplayLines(), false))
+                .isTrue();
+        model.clearPendingPausedReplayCommit();
+
+        Assertions.assertThat(model.hasPendingPausedReplayCommit()).isFalse();
+        Assertions.assertThat(commitCount.get()).isEqualTo(2);
+        Assertions.assertThat(machine.committedCount()).isGreaterThanOrEqualTo(12);
+        Assertions.assertThat(coordinator.isScrollPaused()).isTrue();
+        Assertions.assertThat(machine.submitLines("hrsd", sampleLines("SPINNER_TICK"))).isFalse();
+    }
+
+    @Test
+    public void midGestureReplayCompletionDefersUntilGestureIdleUnderKeepPausedForReading() {
+        io.shafthq.chaosterm.core.TerminalScrollController ctrl =
+                new io.shafthq.chaosterm.core.TerminalScrollController();
+        ctrl.onTouchDown();
+        ctrl.onTouchDragUpPastSlop(true);
+        Assertions.assertThat(ctrl.isInteractionHold()).isTrue();
+        Assertions.assertThat(ctrl.mode())
+                .isEqualTo(io.shafthq.chaosterm.core.TerminalScrollController.Mode.USER_BROWSED_UP);
+
+        TerminalSessionModel model =
+                new TerminalSessionModel(
+                        "hrsd",
+                        "HRSD",
+                        "PTY",
+                        "/tmp",
+                        "/bin/sh",
+                        true,
+                        0,
+                        true,
+                        80,
+                        6);
+        model.armExplicitAttachReplay();
+        byte[] fullBytes =
+                "HIST_A\r\nHIST_B\r\nHIST_C\r\nHIST_D\r\nHIST_E\r\nHIST_F\r\nHIST_G\r\n"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        model.applySessionOutputFrame(
+                1L, fullBytes, "", true, false, false, 80, 6, false, 0L, (long) fullBytes.length);
+        model.onWatermarkedReplayComplete(1L, false, (long) fullBytes.length, 80, 6, false);
+
+        // Replay completed while finger is still down (isInteractionHold()==true):
+        // commit gate must NOT consume pendingPausedReplayCommit mid-gesture.
+        Assertions.assertThat(model.hasPendingPausedReplayCommit()).isTrue();
+        boolean canCommitMidGesture =
+                model.hasPendingPausedReplayCommit() && !ctrl.isInteractionHold();
+        Assertions.assertThat(canCommitMidGesture).isFalse();
+        Assertions.assertThat(model.hasPendingPausedReplayCommit()).isTrue();
+
+        // Gesture ends (ACTION_UP / SCROLL_STATE_IDLE) while browsed up (keepPausedForReading==true).
+        io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction preFlush =
+                ctrl.onGestureEndedBeforeFlush(false);
+        Assertions.assertThat(preFlush)
+                .isEqualTo(io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
+        Assertions.assertThat(ctrl.isInteractionHold()).isFalse();
+        Assertions.assertThat(ctrl.mode())
+                .isEqualTo(io.shafthq.chaosterm.core.TerminalScrollController.Mode.USER_BROWSED_UP);
+
+        // Refresh triggered by handleGestureIdleUnpauseBeforeFlush now commits once and restores anchor.
+        boolean canCommitAtIdle =
+                model.hasPendingPausedReplayCommit() && !ctrl.isInteractionHold();
+        Assertions.assertThat(canCommitAtIdle).isTrue();
+        model.clearPendingPausedReplayCommit();
+        Assertions.assertThat(model.hasPendingPausedReplayCommit()).isFalse();
+        Assertions.assertThat(ctrl.onOutputSnapshotCommitted(0, false))
+                .isEqualTo(io.shafthq.chaosterm.core.TerminalScrollController.ScrollAction.RESTORE_ANCHOR);
+    }
+
+    @Test
     public void partialBannerDismissalPersistsPerSessionAndReplayGeneration() throws Exception {
         TerminalUiKit.WorkspaceChromeViews chrome =
                 new TerminalUiKit.WorkspaceChromeViews(null, null);
@@ -271,11 +420,20 @@ public class AndroidScrollReopenRegressionTest {
         Assertions.assertThat(mainSrc)
                 .contains("keyDockController.setRawInputModeWithoutFocus(defaultRaw);");
 
-        // BUG-2: Lazy history expansion disarms post-replay pin and captures anchor.
+        // BUG-2: Lazy history expansion disarms post-replay pin, captures anchor,
+        // and flushes pending paused replay commit when gesture goes idle.
         Assertions.assertThat(viewportSrc)
                 .contains("expandCtrl.onLazyHistoryExpansionStarted();");
         Assertions.assertThat(viewportSrc)
                 .contains("captureCurrentAnchorIfBrowsedUp(expandCtrl);");
+        Assertions.assertThat(viewportSrc)
+                .contains("if (host.hasPendingPausedReplayCommit()) {");
+        Assertions.assertThat(viewportSrc)
+                .contains("host.refreshActiveSessionViewport(false, false);");
+        Assertions.assertThat(mainSrc)
+                .contains("active.hasPendingPausedReplayCommit()");
+        Assertions.assertThat(mainSrc)
+                .contains("active.clearPendingPausedReplayCommit();");
 
         // BUG-3 & BUG-4: Zero-SIGWINCH latch on banner toggle + per-session dismissal map.
         Assertions.assertThat(uiKitSrc)

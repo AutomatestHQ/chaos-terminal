@@ -1935,7 +1935,8 @@ public final class MainActivity extends Activity
                 pendingUnfrozenReplayCommit = false;
             }
             boolean commitUnfrozenReplayNow =
-                    pendingUnfrozenReplayCommit && !scrollCtrl.isInteractionHold();
+                    (pendingUnfrozenReplayCommit || active.hasPendingPausedReplayCommit())
+                            && !scrollCtrl.isInteractionHold();
             boolean snapshotCommitted = false;
             boolean useSmoothLiveTailFollow = false;
             int addedLines = 0;
@@ -1982,6 +1983,7 @@ public final class MainActivity extends Activity
                                     useSmoothLiveTailFollow);
                     if (snapshotCommitted) {
                         pendingUnfrozenReplayCommit = false;
+                        active.clearPendingPausedReplayCommit();
                     }
                 } else {
                     snapshotCommitted =
@@ -2210,6 +2212,7 @@ public final class MainActivity extends Activity
         terminalAdapter.setViewportFrozen(false);
         terminalAdapter.setForceWasAtBottomOverride(false);
         if (target != null) {
+            target.clearPendingPausedReplayCommit();
             target.consumeNewlyCommittedPrimaryLines();
             lastRenderedSessionId = targetSid;
             lastRenderedRevision = target.buffer().outputRevision();
@@ -3540,6 +3543,18 @@ public final class MainActivity extends Activity
             chromeViews.onUserInputSubmittedForActiveSession(sessionId);
         }
     }
+    @Override
+    public boolean hasPendingPausedReplayCommit() {
+        if (pendingUnfrozenReplayCommit) {
+            return true;
+        }
+        TerminalSessionModel active =
+                (activeSessionId != null && wsClient != null)
+                        ? wsClient.getSession(activeSessionId)
+                        : null;
+        return active != null && active.hasPendingPausedReplayCommit();
+    }
+
     @Override public void onUserScrollGestureStarted() { }
     @Override public void onPasteToTerminalRequested(String pasteText) { copySheetController.handlePasteToTerminalRequest(pasteText); }
     @Override public boolean onBinaryClipboardPasteIfPresent(boolean preferComposer) {

@@ -95,6 +95,10 @@ final class ViewportScrollAndZoomController {
 
         void refreshActiveSessionViewport(boolean forceDrawerUpdate, boolean forceViewportUpdate);
 
+        default boolean hasPendingPausedReplayCommit() {
+            return false;
+        }
+
         void persistWorkspacePrefsAsync();
 
         void onUserScrollGestureStarted();
@@ -847,6 +851,10 @@ final class ViewportScrollAndZoomController {
             if (terminalAdapter != null) {
                 terminalAdapter.setScrollPaused(true);
             }
+            if (host.hasPendingPausedReplayCommit()) {
+                host.refreshActiveSessionViewport(false, false);
+                return;
+            }
             syncJumpPillUi();
             return;
         }
@@ -869,7 +877,11 @@ final class ViewportScrollAndZoomController {
                 pinActiveListToExactBottom();
             }
         }
-        syncJumpPillUi();
+        if (host.hasPendingPausedReplayCommit()) {
+            host.refreshActiveSessionViewport(false, false);
+        } else {
+            syncJumpPillUi();
+        }
     }
 
     ListView createTerminalListView() {

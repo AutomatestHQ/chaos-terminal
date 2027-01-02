@@ -95,6 +95,7 @@ public final class TerminalSessionModel {
     private boolean preResetForNextReplayStream = false;
     private boolean needsSnapshotResyncOnResume = false;
     private final AtomicBoolean cacheInvalidationPending = new AtomicBoolean(false);
+    private final AtomicBoolean pendingPausedReplayCommit = new AtomicBoolean(false);
     private volatile List<AnsiTerminalBuffer.StyledLine> frozenPreReplayLines = null;
     private final TerminalScrollController scrollController = new TerminalScrollController();
     private long lastObservedCommittedLines = -1L;
@@ -495,6 +496,7 @@ public final class TerminalSessionModel {
         this.preResetForNextReplayStream = false;
         this.replayInProgress = false;
         this.frozenPreReplayLines = null;
+        this.pendingPausedReplayCommit.set(false);
         clearRedrawFreezeLocked();
     }
 
@@ -757,6 +759,7 @@ public final class TerminalSessionModel {
             this.pendingExplicitAttachReset = false;
             this.explicitAttachArmedNanos = 0L;
             this.partialReplay = partial;
+            this.pendingPausedReplayCommit.set(false);
             clearRawTail();
             this.buffer.resetForReplay(this.serverCols, this.serverRows);
             this.lastObservedCommittedLines = -1L;
@@ -767,6 +770,14 @@ public final class TerminalSessionModel {
             this.partialReplay = true;
         }
         return false;
+    }
+
+    public boolean hasPendingPausedReplayCommit() {
+        return pendingPausedReplayCommit.get();
+    }
+
+    public void clearPendingPausedReplayCommit() {
+        pendingPausedReplayCommit.set(false);
     }
 
     public synchronized boolean finishReplay(long generation, boolean partial) {
@@ -789,7 +800,10 @@ public final class TerminalSessionModel {
             this.lastReplayGeneration = generation;
         }
         this.partialReplay = wasReplaying ? partial : (this.partialReplay || partial);
-        if (wasReplaying) this.needsSnapshotResyncOnResume = false;
+        if (wasReplaying) {
+            this.needsSnapshotResyncOnResume = false;
+            this.pendingPausedReplayCommit.set(true);
+        }
         this.lastObservedCommittedLines = this.buffer.committedPrimaryLinesCounter();
         return wasReplaying;
     }
