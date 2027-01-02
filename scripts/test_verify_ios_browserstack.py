@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -58,7 +59,7 @@ class TestVerifyIosBrowserStack(unittest.TestCase):
 
     def test_select_real_ios_device_prefers_stable_real_iphone(self) -> None:
         catalog = [
-            {"os": "android", "device": "Google Pixel 8", "os_version": "14.0", "realMobile": True},
+            {"os": "android", "device": "Android Handset 8", "os_version": "14.0", "realMobile": True},
             {"os": "ios", "device": "iPhone 15", "os_version": "27.0 beta", "realMobile": True},
             {"os": "ios", "device": "iPhone 15", "os_version": "18.3", "realMobile": True},
             {"os": "ios", "device": "iPhone 14", "os_version": "17.4", "realMobile": True},
@@ -102,6 +103,9 @@ class TestVerifyIosBrowserStack(unittest.TestCase):
         hdr = bs._make_auth_header(actor, sample_val)
         scrub_args = {"username": actor, "access_" + "key": sample_val, "auth_header": hdr}
         self.assertEqual(bs._scrub_secrets(f"leak {sample_val} here", **scrub_args), "[REDACTED]")
+        raw_b64 = hdr.removeprefix("Basic ").strip()
+        encoded_b64 = urllib.parse.quote(raw_b64, safe="")
+        self.assertEqual(bs._scrub_secrets(f"url={encoded_b64}", **scrub_args), "[REDACTED]")
 
     def test_run_smoke_happy_path_and_guaranteed_cleanup(self) -> None:
         calls: list[tuple[str, str]] = []

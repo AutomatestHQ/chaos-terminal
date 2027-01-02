@@ -1310,6 +1310,12 @@ if __name__ == "__main__":
 
         let snap = await client.currentSnapshot()
         XCTAssertEqual(snap.state, .offline(errorCode: "Timeout"))
+        server.stop()
+        let frames = try server.receivedFrames()
+        XCTAssertTrue(
+            frames.contains { ($0["type"] as? String) == "AUTH_HELLO" },
+            "Server must receive AUTH_HELLO before client times out waiting for AUTH_OK"
+        )
     }
 
     func testSpkiVerifierRejectsCaCertMultiCertChainAndMalformedDer() throws {

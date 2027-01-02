@@ -20,6 +20,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     continue-on-error: true
+    outputs:
+      ipa_uploaded: ${{ steps.upload_ipa.outcome == 'success' }}
     defaults:
       run:
         shell: bash
@@ -63,7 +65,7 @@ jobs:
         run: |
           python3 scripts/ci/check_xtool_ios_bundle.py
           python3 scripts/test_provisioning_parity.py
-          python3 -c 'import subprocess, sys; subprocess.run(["swift", "test", "--package-path", "apple-client/CaliberTerminalKit", "--verbose"], check=True, timeout=180)'
+          python3 -c 'import shlex, subprocess; subprocess.run(shlex.split("swift test --package-path apple-client/CaliberTerminalKit --verbose"), check=True, timeout=180)'
           swift build --package-path apple-client/CaliberTerminalKit --target ChaosTerminalApp
 
       - name: Publish CI & Security Proof Metrics to Job Summary
@@ -184,6 +186,7 @@ jobs:
           cp "$IPA_SRC" "$RUNNER_TEMP/ios-ipa-out/chaos-terminal-ci-ios-unsigned.ipa"
 
       - name: Upload Verified Unsigned iOS .ipa Artifact for BrowserStack Smoke
+        id: upload_ipa
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chaos-terminal-ci-ios-unsigned-ipa
@@ -194,6 +197,7 @@ jobs:
   browserstack-ios-smoke:
     name: Advisory BrowserStack Real iOS Device Smoke (#268, #419, #420)
     needs: macos-nightly-parity
+    if: needs.macos-nightly-parity.outputs.ipa_uploaded == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true

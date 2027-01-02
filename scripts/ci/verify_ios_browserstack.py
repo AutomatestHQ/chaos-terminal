@@ -59,6 +59,8 @@ FORBIDDEN_UI_MARKERS: tuple[str, ...] = (
 _BS_APP_URL_RE = re.compile(r"^bs://[0-9a-fA-F]{16,128}$")
 _SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,128}$")
 _MAX_ERR_READ_BYTES = 4096
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_MAX_PLIST_BYTES = 1 * 1024 * 1024
 _NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException)
 
 
@@ -86,16 +88,19 @@ def _validate_browserstack_url(url: str) -> str:
 
 def _contains_any_secret(text: str, *, username: str, access_key: str, auth_header: str) -> bool:
     raw_b64 = auth_header.removeprefix("Basic ").strip() if auth_header.startswith("Basic ") else ""
+    encoded_b64 = urllib.parse.quote(raw_b64, safe="") if raw_b64 else ""
     for candidate in (
         auth_header,
         raw_b64,
+        encoded_b64,
         urllib.parse.quote(access_key, safe="") if access_key else "",
         urllib.parse.quote(username, safe="") if username else "",
-        access_key,
         username,
     ):
         if candidate and len(candidate) >= 4 and candidate in text:
             return True
+    if access_key and len(access_key) >= 2 and access_key in text:
+        return True
     return False
 
 
@@ -136,7 +141,10 @@ def _default_urlopen(req: urllib.request.Request, timeout: float) -> tuple[int, 
     _validate_browserstack_url(req.full_url)
     opener = urllib.request.build_opener(_NoRedirectHandler())
     with opener.open(req, timeout=timeout) as resp:
-        return int(resp.status), resp.read()
+        data = resp.read(_MAX_RESPONSE_BYTES + 1)
+        if len(data) > _MAX_RESPONSE_BYTES:
+            raise ValueError(f"BrowserStack HTTP response exceeded {_MAX_RESPONSE_BYTES} bytes")
+        return int(resp.status), data
 
 
 def validate_ipa_archive(ipa_path: Path) -> Path:
@@ -154,6 +162,9 @@ def validate_ipa_archive(ipa_path: Path) -> Path:
             raise ValueError(f"IPA missing {plist_entry}")
         if exec_entry not in names:
             raise ValueError(f"IPA missing {exec_entry}")
+        plist_info = zf.getinfo(plist_entry)
+        if plist_info.file_size > _MAX_PLIST_BYTES:
+            raise ValueError(f"IPA Info.plist exceeds {_MAX_PLIST_BYTES} bytes")
         info = plistlib.loads(zf.read(plist_entry))
         if not isinstance(info, dict):
             raise ValueError("IPA Info.plist root must be a dictionary")
@@ -459,7 +470,16 @@ def run_browserstack_ios_smoke(
                 src_xml = ""
             else:
                 src_val = src_resp.get("value") if isinstance(src_resp, dict) else ""
-                src_xml = src_val if isinstance(src_val, str) else ""
+                if isinstance(src_val, dict) and src_val.get("error"):
+                    last_poll_error = _scrub_secrets(
+                        str(src_val.get("message") or src_val.get("error")),
+                        username=username,
+                        access_key=access_key,
+                        auth_header=auth_header,
+                    )
+                    src_xml = ""
+                else:
+                    src_xml = src_val if isinstance(src_val, str) else ""
             if src_xml:
                 ui_eval = evaluate_ui_source(src_xml)
                 if ui_eval["ok"]:
