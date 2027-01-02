@@ -117,11 +117,13 @@ public final class CaliberChromeAndViewportVisualRegressionTest {
         Assertions.assertThat(Pattern.compile("sendCircle\\.setStroke\\s*\\(\\s*dp\\(1\\)").matcher(dockSrc).find()).as("%s", "Cyber Garnet composer send FAB must not draw a white accentCyan ring").isFalse();
         Assertions.assertThat(countMatches(dockSrc, "sendCircle\\.setStroke\\s*\\(\\s*0\\s*,\\s*0\\s*\\)\\s*;")).as("%s", "Both sendCircle build and applyTheme sites must strip stroke to 0,0").isEqualTo(2);
         Assertions.assertThat(dockSrc.contains("primaryKeyStripScroll.setHorizontalFadingEdgeEnabled(true);")
-                        && dockSrc.contains("primaryKeyStripScroll.setFadingEdgeLength(dp(16));")
+                        && dockSrc.contains("primaryKeyStripScroll.setFadingEdgeLength(dp(PRIMARY_STRIP_FADING_EDGE_DP));")
                         && dockSrc.contains("primaryKeyStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);")
                         && dockSrc.contains("primaryKeyStripScroll.setBackgroundColor(0x00000000);")
                         && dockSrc.contains("primaryKeyStripScroll.setClipToPadding(false);")
-                        && dockSrc.contains("primaryKeyStripScroll.setPadding(0, 0, dp(6), 0);")
+                        && dockSrc.contains("dp(PRIMARY_STRIP_END_PADDING_DP), 0, dp(PRIMARY_STRIP_END_PADDING_DP), 0")
+                        && dockSrc.contains("computeFadingEdgeStrength(canScrollHorizontally(-1))")
+                        && dockSrc.contains("computeFadingEdgeStrength(canScrollHorizontally(1))")
                         && dockSrc.contains("primaryStripDivider")
                         && dockSrc.contains("fnLp.setMarginStart(dp(6));")).isTrue();
 
