@@ -57,6 +57,9 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
                     || cp == '\u2726'
                     || cp == '\u2727'
                     || cp == '\u2B50'
+                    || cp == '\u2705'
+                    || cp == '\u274C'
+                    || cp == '\u26A0'
                     || (cp >= 0x1F300 && cp <= 0x1FAFF)) {
                 i += cc;
                 continue;
@@ -156,6 +159,9 @@ public final class TerminalUnslopHudAndChromeGuardFrame {
                 || (cp >= 0x80 && cp <= 0x9F)
                 || (cp >= 0x202A && cp <= 0x202E)
                 || (cp >= 0x2066 && cp <= 0x2069)
+                || cp == 0x200B
+                || cp == 0x200C
+                || cp == 0xFEFF
                 || cp == 0x2028
                 || cp == 0x2029
                 || cp == 0x061C;

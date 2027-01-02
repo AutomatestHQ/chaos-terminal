@@ -163,7 +163,7 @@ public final class TerminalMicroInteractionHudAndPaletteController {
             toastTop = "idle";
         }
         String undoTag = (pendingKillSessionId != null)
-                ? "|undo=" + ((pendingKillRemainingMs + 999) / 1000) + "s"
+                ? "|undo=" + ((pendingKillRemainingMs + 999L) / 1000L) + "s"
                 : "";
         String raw = "ATH[" + chargeGlyph + clampedPct + "%|cmdK" + undoTag + "|" + toastTop + "]";
         String clamped = clampWithEllipsis(raw, safeCols);
@@ -191,7 +191,10 @@ public final class TerminalMicroInteractionHudAndPaletteController {
                     || ch == '\u2728'
                     || ch == '\u2726'
                     || ch == '\u2727'
-                    || ch == '\u2B50') {
+                    || ch == '\u2B50'
+                    || ch == '\u2705'
+                    || ch == '\u274C'
+                    || ch == '\u26A0') {
                 continue;
             }
             sb.append(ch);
@@ -201,20 +204,17 @@ public final class TerminalMicroInteractionHudAndPaletteController {
 
     private static String clampWithEllipsis(String text, int maxChars) {
         if (text.length() <= maxChars) {
-            return trimTrailingZwj(text);
+            return trimTrailingZwjOrHighSurrogate(text);
         }
         if (maxChars <= 3) {
             int cut = Math.max(0, maxChars);
-            if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1))) {
+            while (cut > 0 && (Character.isHighSurrogate(text.charAt(cut - 1)) || text.charAt(cut - 1) == '\u200D')) {
                 cut--;
             }
-            return trimTrailingZwj(text.substring(0, cut));
+            return text.substring(0, cut);
         }
         int cut = maxChars - 3;
-        if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1))) {
-            cut--;
-        }
-        while (cut > 0 && text.charAt(cut - 1) == '\u200D') {
+        while (cut > 0 && (Character.isHighSurrogate(text.charAt(cut - 1)) || text.charAt(cut - 1) == '\u200D')) {
             cut--;
         }
         return text.substring(0, cut) + "...";
@@ -222,7 +222,7 @@ public final class TerminalMicroInteractionHudAndPaletteController {
 
     private static String clampUtf8Bytes(String text, int maxBytes) {
         if (text.getBytes(StandardCharsets.UTF_8).length <= maxBytes) {
-            return trimTrailingZwj(text);
+            return trimTrailingZwjOrHighSurrogate(text);
         }
         int used = 0;
         int endIdx = 0;
@@ -236,12 +236,16 @@ public final class TerminalMicroInteractionHudAndPaletteController {
             used += cpBytes;
             endIdx += charCount;
         }
-        return trimTrailingZwj(text.substring(0, endIdx));
+        return trimTrailingZwjOrHighSurrogate(text.substring(0, endIdx));
     }
 
     private static String trimTrailingZwj(String text) {
+        return trimTrailingZwjOrHighSurrogate(text);
+    }
+
+    private static String trimTrailingZwjOrHighSurrogate(String text) {
         int end = text.length();
-        while (end > 0 && text.charAt(end - 1) == '\u200D') {
+        while (end > 0 && (text.charAt(end - 1) == '\u200D' || Character.isHighSurrogate(text.charAt(end - 1)))) {
             end--;
         }
         return end == text.length() ? text : text.substring(0, end);
@@ -253,6 +257,9 @@ public final class TerminalMicroInteractionHudAndPaletteController {
                 || (c >= 0x80 && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\uFEFF'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u061C';

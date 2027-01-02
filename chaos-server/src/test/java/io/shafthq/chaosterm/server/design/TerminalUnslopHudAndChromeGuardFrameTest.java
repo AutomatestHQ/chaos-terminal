@@ -75,12 +75,12 @@ public final class TerminalUnslopHudAndChromeGuardFrameTest {
     public void stripsAnsiControlsSparklesEmojiAndBoxBloatPreservingSoftWrap() {
         assertThat(TerminalUnslopHudAndChromeGuardFrame.sanitizeTerminalCopy(null)).isEmpty();
         String raw = "\u001B[31m\u001B]52;c;AAA\u0007\u001BP+q544e\u001B\\\u0090dcs\u009C"
-                + "\uD83D\uDE80\u2728nav\u202E\u2028\u2029\u061C\r "
+                + "\uD83D\uDE80\u2728\u2705\u274C\u26A0\u200B\u200C\uFEFFnav\u202E\u2028\u2029\u061C\r "
                 + "\u2500".repeat(24)
                 + " line1\nline2\u200D";
         String cleaned = TerminalUnslopHudAndChromeGuardFrame.sanitizeTerminalCopy(raw);
         assertThat(cleaned)
-                .doesNotContain("\uD83D\uDE80", "\u2728", "\u001B", "\u202E", "\u2028", "\u2029", "\u061C", "\r")
+                .doesNotContain("\uD83D\uDE80", "\u2728", "\u2705", "\u274C", "\u26A0", "\u200B", "\u200C", "\uFEFF", "\u001B", "\u202E", "\u2028", "\u2029", "\u061C", "\r")
                 .contains("line1\nline2");
         assertThat(cleaned.endsWith("\u200D")).isFalse();
         long boxCount = cleaned.chars().filter(ch -> ch == 0x2500).count();

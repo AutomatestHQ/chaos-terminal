@@ -17,7 +17,7 @@ public final class UiUx101PocketHudAndMicrocopyFormatterTest {
         assertThat(front.length()).isLessThanOrEqualTo(36);
 
         String dirty = "Please note: \u001B[31m\u001B]52;c;AAAA\u0007\u001BP+q544e\u001B\\"
-                + "\u0090dcs\u009C\u2728sync ok\u2B50\u202E\u2028\u2029\u061C";
+                + "\u0090dcs\u009C\u2728\u2705\u274C\u26A0\u200B\u200C\uFEFFsync ok\u2B50\u202E\u2028\u2029\u061C";
         assertThat(UiUx101PocketHudAndMicrocopyFormatter.frontLoadMicrocopy(dirty, 32))
                 .isEqualTo("Sync ok");
 

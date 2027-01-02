@@ -42,6 +42,13 @@ public final class TerminalMicroInteractionHudAndPaletteControllerTest {
         assertThat(ctl.undoPendingSessionKill()).isFalse();
         assertThat(ctl.advanceKillTimer(2000)).isFalse();
 
+        ctl.armUndoableSessionKill("pty-02", Integer.MAX_VALUE);
+        assertThat(ctl.renderPocketHud(64, 90, false)).contains("|undo=2147484s|");
+        assertThat(ctl.undoPendingSessionKill()).isTrue();
+
+        ctl.pushToast("ok\u200B\u200C\uFEFF\u2705\u274C\u26A0done");
+        assertThat(ctl.visibleToasts().get(0)).isEqualTo("okdone");
+
         assertThatThrownBy(() -> ctl.armUndoableSessionKill("   ", 3000))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> ctl.armUndoableSessionKill("\u001B[31m", 3000))

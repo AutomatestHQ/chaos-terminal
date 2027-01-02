@@ -168,6 +168,9 @@ public final class UnslopPassDagPocketHudFormatter {
                     || cp == 0x2727
                     || cp == 0x2B50
                     || cp == 0x26A1
+                    || cp == 0x2705
+                    || cp == 0x274C
+                    || cp == 0x26A0
                     || (cp >= 0x1F300 && cp <= 0x1FAFF)) {
                 throw new IllegalArgumentException("decorative sparkle/emoji clutter forbidden in " + field);
             }
@@ -206,6 +209,9 @@ public final class UnslopPassDagPocketHudFormatter {
                 || (c >= 0x80 && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\uFEFF'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u061C';

@@ -10,3 +10,13 @@ ignore_paths = [
   "pairing.yaml",
   "devices.json",
 ]
+respect_gitignore = true
+worktree_inherits_main_approvals = false
+
+[compat.claude]
+skills = false
+hooks = false
+
+[compat.cursor]
+skills = false
+hooks = false

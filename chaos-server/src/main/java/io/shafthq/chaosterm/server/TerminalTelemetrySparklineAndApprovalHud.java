@@ -90,14 +90,16 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
         if (!Double.isFinite(min) || !Double.isFinite(max)) {
             return SPARK_BLOCKS.substring(0, 1).repeat(values.length);
         }
-        double halfMin = min / 2.0;
-        double halfSpan = (max / 2.0) - halfMin;
+        double span = max - min;
+        boolean scaleHalf = !Double.isFinite(span);
+        double halfMin = scaleHalf ? (min / 2.0) : min;
+        double denom = scaleHalf ? ((max / 2.0) - halfMin) : span;
         StringBuilder sb = new StringBuilder(values.length);
         for (double v : values) {
-            if (!Double.isFinite(v) || halfSpan == 0.0) {
+            if (!Double.isFinite(v) || denom == 0.0) {
                 sb.append(SPARK_BLOCKS.charAt(0));
             } else {
-                double norm = ((v / 2.0) - halfMin) / halfSpan;
+                double norm = scaleHalf ? ((v / 2.0) - halfMin) / denom : (v - min) / denom;
                 int idx = (int) Math.round(norm * (SPARK_BLOCKS.length() - 1));
                 idx = Math.max(0, Math.min(SPARK_BLOCKS.length() - 1, idx));
                 sb.append(SPARK_BLOCKS.charAt(idx));
@@ -162,13 +164,19 @@ public final class TerminalTelemetrySparklineAndApprovalHud {
                 || (c >= 0x7F && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\uFEFF'
                 || c == '\u061C'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u2728'
                 || c == '\u2726'
                 || c == '\u2727'
-                || c == '\u2B50';
+                || c == '\u2B50'
+                || c == '\u2705'
+                || c == '\u274C'
+                || c == '\u26A0';
     }
 
     private static int skipCsi(String s, int start) {

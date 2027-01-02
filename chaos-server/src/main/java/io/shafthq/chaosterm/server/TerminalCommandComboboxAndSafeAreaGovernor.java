@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Clean-room governor for ChaosTerminal mobile command/session switcher Combobox (DT17),
@@ -20,6 +21,9 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
     public static final int MIN_ANDROID_TOUCH_DP = 48;
     public static final int MIN_TOUCH_GAP_DP = 8;
     public static final double MAX_STAGGER_MS = 180.0;
+
+    private static final Pattern ALT_SCREEN_PRIVATE_CSI = Pattern.compile(
+            "(?:\u001B\\[|\u009B)\\?(?:[0-9;]*;)?(?:1049|1047|47)(?:;[0-9;]*)?[hl]");
 
     private TerminalCommandComboboxAndSafeAreaGovernor() {
     }
@@ -206,18 +210,7 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
      */
     public static boolean isSigwinchFreePayloadWithinCap(String frameText) {
         Objects.requireNonNull(frameText, "frameText");
-        if (frameText.contains("\u001B[?1049h")
-                || frameText.contains("\u001B[?1049l")
-                || frameText.contains("\u009B?1049h")
-                || frameText.contains("\u009B?1049l")
-                || frameText.contains("\u001B[?1047h")
-                || frameText.contains("\u001B[?1047l")
-                || frameText.contains("\u009B?1047h")
-                || frameText.contains("\u009B?1047l")
-                || frameText.contains("\u001B[?47h")
-                || frameText.contains("\u001B[?47l")
-                || frameText.contains("\u009B?47h")
-                || frameText.contains("\u009B?47l")) {
+        if (ALT_SCREEN_PRIVATE_CSI.matcher(frameText).find()) {
             return false;
         }
         int bytes = frameText.getBytes(StandardCharsets.UTF_8).length;

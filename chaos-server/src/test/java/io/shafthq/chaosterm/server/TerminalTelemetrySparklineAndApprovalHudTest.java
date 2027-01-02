@@ -28,6 +28,10 @@ public class TerminalTelemetrySparklineAndApprovalHudTest {
                         TerminalTelemetrySparklineAndApprovalHud.renderSparkline(
                                 new double[] {-Double.MAX_VALUE, 0.0, Double.MAX_VALUE}))
                 .isEqualTo("\u2581\u2585\u2588");
+        Assertions.assertThat(
+                        TerminalTelemetrySparklineAndApprovalHud.renderSparkline(
+                                new double[] {0.0, Double.MIN_VALUE}))
+                .isEqualTo("\u2581\u2588");
     }
 
     @Test
@@ -48,7 +52,7 @@ public class TerminalTelemetrySparklineAndApprovalHudTest {
                 + "\u001B]52;c;bad\u0007\u001B]0;title\u001B\\\u009D0;x\u009C"
                 + "\u001BP1$r\u001B\\\u001B_a\u001B\\\u001B^p\u001B\\\u001BXs\u001B\\"
                 + "\u0090d\u009C\u0098s\u009C\u009Ep\u009C\u009Fa\u009C"
-                + "\u0000\u0005\u007F\u202E\u2066\u061C\u2028\u2029\u2728\u2726\u2727\u2B50ok";
+                + "\u0000\u0005\u007F\u202E\u2066\u061C\u2028\u2029\u200B\u200C\uFEFF\u2728\u2726\u2727\u2B50\u2705\u274C\u26A0ok";
         Assertions.assertThat(TerminalTelemetrySparklineAndApprovalHud.sanitizeUntrusted(dirty))
                 .isEqualTo("hiREDok");
     }

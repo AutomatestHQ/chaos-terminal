@@ -116,7 +116,10 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
                     || ch == '\u2728'
                     || ch == '\u2726'
                     || ch == '\u2727'
-                    || ch == '\u2B50') {
+                    || ch == '\u2B50'
+                    || ch == '\u2705'
+                    || ch == '\u274C'
+                    || ch == '\u26A0') {
                 continue;
             }
             sb.append(ch);
@@ -194,6 +197,9 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
                 || (c >= 0x80 && c <= 0x9F)
                 || (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
+                || c == '\u200B'
+                || c == '\u200C'
+                || c == '\uFEFF'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u061C';
