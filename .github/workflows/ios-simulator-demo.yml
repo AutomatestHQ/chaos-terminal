@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/check_xtool_ios_bundle.py
-          swift test --package-path apple-client/CaliberTerminalKit
+          python3 -c 'import shlex, subprocess; subprocess.run(shlex.split("swift test --package-path apple-client/CaliberTerminalKit --verbose"), check=True, timeout=180)'
 
       - name: Ensure ffmpeg Is Available
         env:
@@ -145,6 +145,7 @@ jobs:
             -framework SwiftUI \
             -framework UIKit \
             -framework Security \
+            -framework LocalAuthentication \
             -framework Network \
             -framework CryptoKit \
             -framework AVFoundation \

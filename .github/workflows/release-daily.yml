@@ -123,7 +123,7 @@ jobs:
             --stamp-ios-plist apple-client/CaliberTerminalKit/Support/Info.xtool.plist \
             --meta "$RUNNER_TEMP/release-meta/RELEASE_META.json"
           python3 scripts/ci/check_xtool_ios_bundle.py
-          swift test --package-path apple-client/CaliberTerminalKit
+          python3 -c 'import shlex, subprocess; subprocess.run(shlex.split("swift test --package-path apple-client/CaliberTerminalKit --verbose"), check=True, timeout=180)'
 
       - name: Install Pinned xtool 1.27.0 (SHA-256 Verified, Zero Secrets)
         run: |

@@ -275,7 +275,7 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertIn("### Agentic (1-liner)", readme)
         self.assertIn("xtool devices --no-wait", readme)
         self.assertIn("no `Xcode.xip` required", readme)
-        self.assertIn("UI Preview", readme)
+        self.assertNotIn("UI Preview", readme)
         self.assertIn("-20970", readme)
         self.assertIn("xtool-org/xtool#566", readme)
 
@@ -285,20 +285,21 @@ class InstallAndSignTests(unittest.TestCase):
         self.assertIn("usbipd-win", agentic)
         self.assertIn("usbmuxd", agentic)
         self.assertIn("android-app/build/standalone/chaosterm-android-release-signed.apk", agentic)
-        self.assertIn("[3] Signed iOS IPA (UI Preview)", agentic)
-        self.assertIn("UI Preview", agentic)
+        self.assertIn("[3] Signed iOS IPA", agentic)
+        self.assertNotIn("UI Preview", agentic)
         self.assertIn("-20970", agentic)
         self.assertIn("xtool-org/xtool#566", agentic)
         self.assertIn("#418", agentic)
         self.assertIn("#419", agentic)
+        self.assertIn("#420", agentic)
 
-        self.assertIn("(UI Preview)", index_md)
+        self.assertNotIn("(UI Preview)", index_md)
         self.assertIn('"area:ios"', bug_tpl)
         taxonomy_names = {entry["name"] for entry in taxonomy.get("labels", [])}
         self.assertIn("area:ios", taxonomy_names)
 
-    def test_ios_ui_preview_menu_label_stdout_warning_and_xtool_20970_guidance(self) -> None:
-        self.assertEqual(installer.CHOICE_LABELS["3"], "Signed iOS IPA (UI Preview)")
+    def test_ios_live_transport_menu_label_stdout_note_and_xtool_20970_guidance(self) -> None:
+        self.assertEqual(installer.CHOICE_LABELS["3"], "Signed iOS IPA")
         for choice in ("3", "5"):
             with self.subTest(choice=choice):
                 buf = io.StringIO()
@@ -309,7 +310,8 @@ class InstallAndSignTests(unittest.TestCase):
                     )
                 self.assertEqual(rc, 0)
                 out = buf.getvalue()
-                self.assertIn("UI Preview", out)
+                self.assertNotIn("UI Preview", out)
+                self.assertIn("TLS 1.3", out)
                 self.assertIn("-20970", out)
                 self.assertIn("xtool-org/xtool#566", out)
 
@@ -321,6 +323,7 @@ class InstallAndSignTests(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         self.assertNotIn("UI Preview", buf_non_ios.getvalue())
+        self.assertNotIn("xtool-org/xtool#566", buf_non_ios.getvalue())
 
 
 if __name__ == "__main__":
