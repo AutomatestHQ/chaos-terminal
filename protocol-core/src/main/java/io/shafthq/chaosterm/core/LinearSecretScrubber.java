@@ -142,9 +142,9 @@ public final class LinearSecretScrubber {
         String effKey = (keyTag == null || keyTag.isEmpty()) ? DEFAULT_REDACTED_TAG : keyTag;
         String effHeader = (headerTag == null || headerTag.isEmpty()) ? DEFAULT_REDACTED_TAG : headerTag;
         TrackedScrubResult step0 = scrubPemBlocksLinear(new TrackedScrubResult(raw, null), effKey);
-        TrackedScrubResult step1 = scrubJwtsLinear(step0, effJwt);
-        TrackedScrubResult step2 = scrubPrefixedKeysLinear(step1, effKey);
-        return scrubAuthHeadersTracked(step2, effHeader);
+        TrackedScrubResult step1 = scrubAuthHeadersTracked(step0, effHeader);
+        TrackedScrubResult step2 = scrubJwtsLinear(step1, effJwt);
+        return scrubPrefixedKeysLinear(step2, effKey);
     }
 
     /**
@@ -653,6 +653,21 @@ public final class LinearSecretScrubber {
     private static boolean looksLikeCustomAuthScheme(String s, int start, int end) {
         int len = end - start;
         if (len < 1 || len > 24 || !isAsciiAlphaNum(s.charAt(start))) {
+            return false;
+        }
+        for (String prefix : KEY_PREFIXES) {
+            int pLen = prefix.length();
+            if (len >= pLen + 8 && s.startsWith(prefix, start)) {
+                int j = start + pLen;
+                while (j < end && isKeyChar(s.charAt(j))) {
+                    j++;
+                }
+                if (j - (start + pLen) >= 8) {
+                    return false;
+                }
+            }
+        }
+        if (len >= 12 && s.startsWith("eyJ", start) && containsChar(s, start + 3, end, '.')) {
             return false;
         }
         for (int k = start + 1; k < end; k++) {

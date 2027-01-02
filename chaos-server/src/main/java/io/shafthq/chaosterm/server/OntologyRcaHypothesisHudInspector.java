@@ -308,9 +308,9 @@ public final class OntologyRcaHypothesisHudInspector {
         }
         String s = stripAnsiAndControls(input);
         s = scrubPemBlocksLinear(s, tag);
+        s = scrubHeadersAndBearerLinear(s, tag);
         s = scrubJwtsLinear(s, tag);
         s = scrubPrefixedKeysLinear(s, tag);
-        s = scrubHeadersAndBearerLinear(s, tag);
         if (redactEmails) {
             s = scrubEmailsLinear(s);
         }
@@ -504,12 +504,13 @@ public final class OntologyRcaHypothesisHudInspector {
             p = skipHorizontalWs(s, p, n);
             if (p < n && s.charAt(p) == ':') {
                 p = skipHorizontalWs(s, p + 1, n);
-                p = skipOptionalQuote(s, p, n);
+                int outerQuote = detectQuoteMode(s, p, n);
+                p += quoteAdvance(outerQuote);
                 int schemeLen = matchAuthScheme(s, p);
                 if (schemeLen > 0) {
                     int afterWs = skipHorizontalWs(s, p + schemeLen, n);
                     if (afterWs > p + schemeLen) {
-                        return redactValueAt(s, start, afterWs, n, out, tag, false);
+                        return redactValueAt(s, start, afterWs, n, out, tag, false, outerQuote);
                     }
                 }
             }
@@ -540,13 +541,20 @@ public final class OntologyRcaHypothesisHudInspector {
             return start;
         }
         int afterWs = skipHorizontalWs(s, p + 1, n);
-        return redactValueAt(s, start, afterWs, n, out, tag, allowSpaces);
+        return redactValueAt(s, start, afterWs, n, out, tag, allowSpaces, 0);
     }
 
     private static int redactValueAt(
-            String s, int start, int pos, int n, StringBuilder out, String tag, boolean allowSpaces) {
-        int qMode = detectQuoteMode(s, pos, n);
-        int valStart = pos + quoteAdvance(qMode);
+            String s,
+            int start,
+            int pos,
+            int n,
+            StringBuilder out,
+            String tag,
+            boolean allowSpaces,
+            int outerQuote) {
+        int qMode = (outerQuote != 0) ? outerQuote : detectQuoteMode(s, pos, n);
+        int valStart = (outerQuote != 0) ? pos : (pos + quoteAdvance(qMode));
         int valEnd = scanHeaderValue(s, valStart, n, qMode, allowSpaces);
         if (valEnd <= valStart || alreadyRedacted(s, valStart, valEnd, tag)) {
             return start;
@@ -616,25 +624,31 @@ public final class OntologyRcaHypothesisHudInspector {
             if (!allowSpaces && c == ' ') {
                 break;
             }
-            if (quoteMode == 1) {
-                if (c == '"') {
+            if (quoteMode == 1 || quoteMode == 2) {
+                char q = (quoteMode == 1) ? '"' : '\'';
+                if (c == q) {
                     break;
                 }
-                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\\')) {
+                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == q || s.charAt(p + 1) == '\\')) {
                     p += 2;
                     continue;
                 }
-            } else if (quoteMode == 2) {
-                if (c == '\'') {
-                    break;
-                }
-            } else if (quoteMode == 3) {
-                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '"') {
-                    break;
-                }
-            } else if (quoteMode == 4) {
-                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '\'') {
-                    break;
+            } else if (quoteMode == 3 || quoteMode == 4) {
+                char q = (quoteMode == 3) ? '"' : '\'';
+                if (c == '\\') {
+                    int bs = 1;
+                    while (p + bs < n && s.charAt(p + bs) == '\\') {
+                        bs++;
+                    }
+                    if (p + bs < n && s.charAt(p + bs) == q) {
+                        if ((bs & 3) == 1) {
+                            return p + bs - 1;
+                        }
+                        p += bs + 1;
+                        continue;
+                    }
+                    p += bs;
+                    continue;
                 }
             } else {
                 if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\'')) {

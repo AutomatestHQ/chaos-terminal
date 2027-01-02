@@ -339,6 +339,60 @@ public final class ConnectionDoctorAndDeckHudInspectorTest {
                 .endsWith("1 [REDACTED_TOKEN]")
                 .doesNotContain("1234567890");
         Assertions.assertThat(elapsedMs).as("100k PEM+Cf payload must stay strictly O(n) (<250ms)").isLessThan(250L);
+
+        // #444 regressions: unquoted & quoted Authorization/Bearer/Basic/x-api-key tails across all delimiters
+        String sk444 = "sk-" + "99887766";
+        String jwt444 = "eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc";
+        String tail444 = "tail_secret";
+        String[][] probe444 = {
+            {"unquoted-auth-bearer-sk-slash", "Authorization: Bearer " + sk444 + "/" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"quoted-auth-bearer-sk-slash", "{\"Authorization\": \"Bearer " + sk444 + "/" + tail444 + "\"}", "{\"Authorization\": \"Bearer [REDACTED_TOKEN]\"}"},
+            {"unquoted-auth-bearer-plain-slash", "Authorization: Bearer abcdef12345/" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"quoted-auth-bearer-plain-slash", "{\"Authorization\": \"Bearer abcdef12345/" + tail444 + "\"}", "{\"Authorization\": \"Bearer [REDACTED_TOKEN]\"}"},
+            {"unquoted-auth-bearer-sk-plus", "Authorization: Bearer " + sk444 + "+" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"unquoted-auth-bearer-sk-dot", "Authorization: Bearer " + sk444 + "." + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"unquoted-bare-bearer-sk-slash", "Bearer " + sk444 + "/" + tail444, "Bearer [REDACTED_TOKEN]"},
+            {"unquoted-auth-bearer-sk-colon", "Authorization: Bearer " + sk444 + ":" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"unquoted-auth-bearer-sk-zwsp-slash", "Authorization: Bearer " + sk444 + "\u200B/" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"dcs-can-unquoted-auth-bearer-sk-slash", "\u001BPd\u0018Authorization: Bearer " + sk444 + "/" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"unquoted-x-api-key-sk-slash", "x-api-key: " + sk444 + "/" + tail444, "x-api-key: [REDACTED_TOKEN]"},
+            {"unquoted-auth-bearer-jwt-slash", "Authorization: Bearer " + jwt444 + "/" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"unquoted-auth-basic-sk-colon", "Authorization: Basic " + sk444 + ":" + tail444, "Authorization: Basic [REDACTED_TOKEN]"},
+            {"unquoted-auth-bearer-sk-eq", "Authorization: Bearer " + sk444 + "=" + tail444, "Authorization: Bearer [REDACTED_TOKEN]"},
+            {"quoted-auth-bearer-sk-escaped-json", "{\\\"Authorization\\\": \\\"Bearer " + sk444 + "/" + tail444 + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED_TOKEN]\\\"}"}
+        };
+        for (String[] c : probe444) {
+            String out = ConnectionDoctorAndDeckHudInspector.redactSensitiveText(c[1], false);
+            Assertions.assertThat(out)
+                    .as(c[0])
+                    .isEqualTo(c[2])
+                    .doesNotContain(tail444)
+                    .doesNotContain("99887766");
+            Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(out, false))
+                    .as(c[0] + " idempotent")
+                    .isEqualTo(out);
+        }
+        // Combined auth header tail + ZWSP OTP boundary verifies exact int[] source-index mapping
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: Bearer " + sk444 + "\u200B/" + tail444 + " OTP 904321\u200Bexpires", false))
+                .isEqualTo("Authorization: Bearer [REDACTED_TOKEN] OTP [REDACTED_OTP]expires");
+        // R1 regression: raw prefixed-key Authorization header must not swallow following OTP token
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: " + sk444 + " OTP 904321\u200Bexpires", false))
+                .isEqualTo("Authorization: [REDACTED_TOKEN] OTP [REDACTED_OTP]expires");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: " + sk444 + "/" + tail444 + " ok", false))
+                .isEqualTo("Authorization: [REDACTED_TOKEN] ok");
+        // Verify downstream LinearSecretScrubber HUD callers also redact unquoted tails
+        Assertions.assertThat(SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
+                "\u001BPd\u0018Authorization: Bearer " + sk444 + "/" + tail444))
+                .isEqualTo("Authorization: Bearer [REDACTED]");
+        Assertions.assertThat(WatchtowerSecurityBriefInspector.redactSecrets(
+                "Authorization: Bearer " + sk444 + "/" + tail444))
+                .isEqualTo("Authorization: Bearer [REDACTED]");
+        Assertions.assertThat(ForgeUndoDiffAndSwarmInspector.scrubSecrets(
+                "Authorization: Bearer " + sk444 + "/" + tail444))
+                .isEqualTo("Authorization: Bearer [REDACTED_TOKEN]");
     }
 
     @Test

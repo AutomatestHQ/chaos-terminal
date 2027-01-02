@@ -145,6 +145,33 @@ public final class TerminalSessionHybridRagRecallTest {
         String ejPub = TerminalSessionHybridRagRecall.redactSecrets(
                 "{\\\"" + apiKey + "\\\":\\\"" + "sk-" + "TAIL\\\\\\\\\\\",\\\"pub\\\":\\\"KEEP_PUB\\\"}");
         assertThat(ejPub).contains("KEEP_PUB").doesNotContain("sk-" + "TAIL");
+
+        // #444: Bearer/Basic colon tails & full tail-leak probe matrix
+        String sk444 = "sk-" + "99887766";
+        String jwt444 = "eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc";
+        String tail444 = "tail_secret";
+        String[][] probe444 = {
+            {"unquoted-auth-bearer-sk-slash", "Authorization: Bearer " + sk444 + "/" + tail444},
+            {"quoted-auth-bearer-sk-slash", "{\"Authorization\": \"Bearer " + sk444 + "/" + tail444 + "\"}"},
+            {"unquoted-auth-bearer-plain-slash", "Authorization: Bearer abcdef12345/" + tail444},
+            {"quoted-auth-bearer-plain-slash", "{\"Authorization\": \"Bearer abcdef12345/" + tail444 + "\"}"},
+            {"unquoted-auth-bearer-sk-plus", "Authorization: Bearer " + sk444 + "+" + tail444},
+            {"unquoted-auth-bearer-sk-dot", "Authorization: Bearer " + sk444 + "." + tail444},
+            {"unquoted-bare-bearer-sk-slash", "Bearer " + sk444 + "/" + tail444},
+            {"unquoted-auth-bearer-sk-colon", "Authorization: Bearer " + sk444 + ":" + tail444},
+            {"unquoted-auth-bearer-sk-zwsp-slash", "Authorization: Bearer " + sk444 + "\u200B/" + tail444},
+            {"dcs-can-unquoted-auth-bearer-sk-slash", "\u001BPd\u0018Authorization: Bearer " + sk444 + "/" + tail444},
+            {"unquoted-x-api-key-sk-slash", "x-api-key: " + sk444 + "/" + tail444},
+            {"unquoted-auth-bearer-jwt-slash", "Authorization: Bearer " + jwt444 + "/" + tail444},
+            {"unquoted-auth-basic-sk-colon", "Authorization: Basic " + sk444 + ":" + tail444},
+            {"unquoted-auth-bearer-sk-eq", "Authorization: Bearer " + sk444 + "=" + tail444},
+            {"quoted-auth-bearer-sk-escaped-json", "{\\\"Authorization\\\": \\\"Bearer " + sk444 + "/" + tail444 + "\\\"}"}
+        };
+        for (String[] c : probe444) {
+            String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
+            assertThat(out).as(c[0]).doesNotContain(tail444).doesNotContain("99887766");
+            assertThat(TerminalSessionHybridRagRecall.redactSecrets(out)).as(c[0] + " idempotent").isEqualTo(out);
+        }
     }
 
     @Test
