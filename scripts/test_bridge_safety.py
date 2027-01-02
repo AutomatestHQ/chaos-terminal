@@ -1043,6 +1043,75 @@ elif "attach-session" in args:
                     proc.kill()
                     proc.wait(timeout=2.0)
 
+    def test_tmux_bridge_truecolor_overrides_and_stale_pane_detection(self) -> None:
+        src = TMUX_BRIDGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("def ensure_tmux_truecolor_overrides(target):", src)
+        self.assertIn('("terminal-overrides", ",*:Tc")', src)
+        self.assertIn('("terminal-features", ",*:RGB")', src)
+        self.assertIn("ensure_tmux_truecolor_overrides(tmux_target)", src)
+        self.assertIn("def is_pane_colorterm_stale(target):", src)
+
+        calls = []
+
+        def fake_override_run(cmd, capture_output=True, timeout=None):
+            calls.append(list(cmd))
+            return types.SimpleNamespace(returncode=0, stdout="")
+
+        overrides_fn = _compile_func(
+            TMUX_BRIDGE_PATH,
+            "ensure_tmux_truecolor_overrides",
+            {
+                "subprocess": types.SimpleNamespace(run=fake_override_run),
+                "tmux_cmd": lambda *args: ["tmux", *args],
+            },
+        )
+        overrides_fn("sess-rgb")
+        self.assertEqual(
+            calls,
+            [
+                ["tmux", "set-option", "-ga", "-t", "sess-rgb", "terminal-overrides", ",*:Tc"],
+                ["tmux", "set-option", "-ga", "-t", "sess-rgb", "terminal-features", ",*:RGB"],
+            ],
+        )
+
+        # Behavioral tests for is_pane_colorterm_stale
+        def _run_stale_check(returncode, stdout, environ_bytes):
+            def fake_pid_run(cmd, capture_output=True, text=True, timeout=None):
+                return types.SimpleNamespace(returncode=returncode, stdout=stdout)
+
+            opened = []
+
+            def fake_open(path, mode="rb"):
+                opened.append((path, mode))
+                return mock.mock_open(read_data=environ_bytes)()
+
+            stale_fn = _compile_func(
+                TMUX_BRIDGE_PATH,
+                "is_pane_colorterm_stale",
+                {
+                    "subprocess": types.SimpleNamespace(run=fake_pid_run),
+                    "tmux_cmd": lambda *args: ["tmux", *args],
+                    "open": fake_open,
+                },
+            )
+            return stale_fn("sess-rgb"), opened
+
+        res_fresh, opened_fresh = _run_stale_check(0, "1234\n", b"TERM=xterm\x00COLORTERM=truecolor\x00")
+        self.assertIs(res_fresh, False)
+        self.assertEqual(opened_fresh, [("/proc/1234/environ", "rb")])
+
+        res_stale, opened_stale = _run_stale_check(0, "5678\n", b"TERM=xterm\x00COLORTERM=24bit\x00")
+        self.assertIs(res_stale, True)
+        self.assertEqual(opened_stale, [("/proc/5678/environ", "rb")])
+
+        res_bad_rc, opened_bad_rc = _run_stale_check(1, "999\n", b"")
+        self.assertIsNone(res_bad_rc)
+        self.assertEqual(opened_bad_rc, [])
+
+        res_bad_pid, opened_bad_pid = _run_stale_check(0, "not-a-pid", b"")
+        self.assertIsNone(res_bad_pid)
+        self.assertEqual(opened_bad_pid, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

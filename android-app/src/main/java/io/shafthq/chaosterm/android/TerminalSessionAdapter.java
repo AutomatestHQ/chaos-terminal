@@ -1072,7 +1072,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         }
         CharSequence rendered = spanCache.get(styledLine);
         if (rendered == null) {
-            rendered = buildSpannable(styledLine, themePalette);
+            rendered = buildSpannable(styledLine, themePalette, composerCaretActive);
             spanCache.put(styledLine, rendered);
         }
         row.setText(rendered, TextView.BufferType.NORMAL);
@@ -1096,11 +1096,40 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         return 0xFF000000 | (Math.min(255, r) << 16) | (Math.min(255, g) << 8) | Math.min(255, b);
     }
 
+    static final int COMPOSER_ACTIVE_CURSOR_ALPHA = 0x61; // ~38% alpha
+
+    private boolean composerCaretActive = false;
+
+    public void setComposerCaretActive(boolean active) {
+        if (this.composerCaretActive == active) {
+            return;
+        }
+        this.composerCaretActive = active;
+        this.spanCache.evictAll();
+        safeNotifyDataSetChanged();
+    }
+
+    public boolean isComposerCaretActive() {
+        return this.composerCaretActive;
+    }
+
+    static int resolveCursorBgColor(int solidCursorBg, boolean composerCaretActive) {
+        if (!composerCaretActive) {
+            return solidCursorBg;
+        }
+        return (solidCursorBg & 0x00FFFFFF) | (COMPOSER_ACTIVE_CURSOR_ALPHA << 24);
+    }
+
     public static CharSequence buildSpannable(StyledLine line) {
-        return buildSpannable(line, ThemePalette.DARK);
+        return buildSpannable(line, ThemePalette.DARK, false);
     }
 
     public static CharSequence buildSpannable(StyledLine line, ThemePalette palette) {
+        return buildSpannable(line, palette, false);
+    }
+
+    public static CharSequence buildSpannable(
+            StyledLine line, ThemePalette palette, boolean composerCaretActive) {
         ThemePalette p = (palette != null) ? palette : ThemePalette.DARK;
         if (line == null) {
             return "";
@@ -1187,7 +1216,7 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         }
 
         if (cursorCol >= 0) {
-            applyCursorHighlight(ssb, Math.min(cursorCol, 512), p);
+            applyCursorHighlight(ssb, Math.min(cursorCol, 512), p, composerCaretActive);
         }
         if (ssb.length() == 0) {
             return "";
@@ -1244,17 +1273,22 @@ public final class TerminalSessionAdapter extends BaseAdapter {
     }
 
     private static void applyCursorHighlight(
-            SpannableStringBuilder ssb, int targetCol, ThemePalette p) {
+            SpannableStringBuilder ssb,
+            int targetCol,
+            ThemePalette p,
+            boolean composerCaretActive) {
+        int cursorBg = resolveCursorBgColor(p.cursorBg, composerCaretActive);
+        int cursorFg = composerCaretActive ? p.terminalFg : p.cursorFg;
         AnsiTerminalBuffer.CursorClusterHit hit =
                 AnsiTerminalBuffer.resolveCursorCluster(ssb, targetCol);
         if (hit.matched()) {
             ssb.setSpan(
-                    new BackgroundColorSpan(p.cursorBg),
+                    new BackgroundColorSpan(cursorBg),
                     hit.start(),
                     hit.end(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ssb.setSpan(
-                    new ForegroundColorSpan(p.cursorFg),
+                    new ForegroundColorSpan(cursorFg),
                     hit.start(),
                     hit.end(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -1269,12 +1303,12 @@ public final class TerminalSessionAdapter extends BaseAdapter {
         ssb.append(' ');
         int cEnd = ssb.length();
         ssb.setSpan(
-                new BackgroundColorSpan(p.cursorBg),
+                new BackgroundColorSpan(cursorBg),
                 cStart,
                 cEnd,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         ssb.setSpan(
-                new ForegroundColorSpan(p.cursorFg),
+                new ForegroundColorSpan(cursorFg),
                 cStart,
                 cEnd,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

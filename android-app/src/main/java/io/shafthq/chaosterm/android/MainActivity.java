@@ -3981,6 +3981,13 @@ public final class MainActivity extends Activity
         }
     }
 
+    @Override
+    public void onComposerCaretActiveChanged(boolean active) {
+        if (terminalAdapter != null) {
+            terminalAdapter.setComposerCaretActive(active);
+        }
+    }
+
     private int dp(int value) {
         return TerminalUiKit.dp(this, value);
     }
