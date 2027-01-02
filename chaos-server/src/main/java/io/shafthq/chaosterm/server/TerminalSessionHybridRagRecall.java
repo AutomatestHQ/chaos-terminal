@@ -139,11 +139,10 @@ public final class TerminalSessionHybridRagRecall {
         int len = input.length();
         StringBuilder out = null;
         int copiedUpTo = 0;
-        int[] activeQuoteRef = new int[1]; // 0=none, 1=", 2=', 3=\", 4=\'
         int i = 0;
         while (i < len) {
             if (!isSecretKeyIdentChar(input.charAt(i))) {
-                i = advanceKvQuoteState(input, i, len, activeQuoteRef);
+                i++;
                 continue;
             }
             int keyStart = i;
@@ -156,9 +155,7 @@ public final class TerminalSessionHybridRagRecall {
                 i = keyEnd;
                 continue;
             }
-            int keyCloseQm = detectKvQuoteMode(input, keyEnd, len);
-            int afterKeyQuote = keyEnd + kvQuoteAdvance(keyCloseQm);
-            int pos = afterKeyQuote;
+            int pos = consumeOptionalKeyClosingQuote(input, keyStart, keyEnd);
             while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
                 pos++;
             }
@@ -166,107 +163,39 @@ public final class TerminalSessionHybridRagRecall {
                 i = keyEnd;
                 continue;
             }
-            int aqAtKeyStart = activeQuoteRef[0];
-            int aqAfterKey = (keyCloseQm != 0 && keyCloseQm == aqAtKeyStart) ? 0 : aqAtKeyStart;
             pos++;
             while (pos < len && (input.charAt(pos) == ' ' || input.charAt(pos) == '\t')) {
                 pos++;
             }
             if (pos >= len) {
-                activeQuoteRef[0] = aqAfterKey;
                 break;
             }
-            int alreadyEnd = matchAlreadyRedactedKvValue(input, pos, len, aqAfterKey, activeQuoteRef);
+            int alreadyEnd = matchAlreadyRedactedKvValue(input, pos, len);
             if (alreadyEnd > pos) {
                 i = alreadyEnd;
                 continue;
             }
-            int qm = detectKvQuoteMode(input, pos, len);
             int replaceEnd;
-            int aqAtReplaceEnd;
-            if (aqAfterKey != 0 && qm == aqAfterKey) {
-                int afterClose = pos + kvQuoteAdvance(aqAfterKey);
-                if (isClosingQuoteRightBoundary(input, afterClose, len)) {
-                    activeQuoteRef[0] = aqAfterKey;
+            int quotedEnd = scanQuotedSecretValueEnd(input, pos);
+            if (quotedEnd >= 0) {
+                replaceEnd = quotedEnd;
+            } else {
+                int valEnd = pos;
+                while (valEnd < len) {
+                    if (input.startsWith("[REDACTED]", valEnd)) {
+                        valEnd += 10;
+                        continue;
+                    }
+                    if (isUnquotedSecretTerminator(input.charAt(valEnd))) {
+                        break;
+                    }
+                    valEnd++;
+                }
+                if (valEnd == pos) {
                     i = pos;
                     continue;
                 }
-                // Bash concatenation ("api_key="value): outer quote closes at pos.
-                int nextQm = detectKvQuoteMode(input, afterClose, len);
-                if (nextQm != 0) {
-                    int afterNextQ = afterClose + kvQuoteAdvance(nextQm);
-                    if (hasKvMatchingClosingQuote(input, afterNextQ, len, nextQm)) {
-                        int afterEmpty = afterNextQ + kvQuoteAdvance(nextQm);
-                        if (!startsKvConcatSegment(input, afterEmpty, len)) {
-                            activeQuoteRef[0] = 0;
-                            i = afterEmpty;
-                            continue;
-                        }
-                    }
-                }
-                replaceEnd = scanKvConcatValueEnd(input, afterClose, len, 0);
-                if (replaceEnd <= afterClose) {
-                    activeQuoteRef[0] = 0;
-                    i = afterClose;
-                    continue;
-                }
-                aqAtReplaceEnd = 0;
-            } else if (aqAfterKey == 0) {
-                if (qm != 0) {
-                    int afterQ = pos + kvQuoteAdvance(qm);
-                    if (hasKvMatchingClosingQuote(input, afterQ, len, qm)) {
-                        int afterEmpty = afterQ + kvQuoteAdvance(qm);
-                        if (!startsKvConcatSegment(input, afterEmpty, len)) {
-                            activeQuoteRef[0] = 0;
-                            i = afterEmpty;
-                            continue;
-                        }
-                    }
-                    replaceEnd = scanKvConcatValueEnd(input, pos, len, 0);
-                    aqAtReplaceEnd = 0;
-                } else {
-                    int valEnd = scanKvConcatValueEnd(input, pos, len, 0);
-                    if (valEnd <= pos) {
-                        activeQuoteRef[0] = 0;
-                        i = pos;
-                        continue;
-                    }
-                    replaceEnd = valEnd;
-                    aqAtReplaceEnd = 0;
-                }
-            } else {
-                // Inside outer quote (aqAfterKey != 0) and qm != aqAfterKey
-                if (qm != 0) {
-                    int afterQ = pos + kvQuoteAdvance(qm);
-                    if (hasKvMatchingClosingQuote(input, afterQ, len, qm)) {
-                        int afterEmpty = afterQ + kvQuoteAdvance(qm);
-                        if (afterEmpty >= len
-                                || isClosingQuoteRightBoundary(input, afterEmpty, len)
-                                || hasKvMatchingClosingQuote(input, afterEmpty, len, aqAfterKey)) {
-                            activeQuoteRef[0] = aqAfterKey;
-                            i = afterEmpty;
-                            continue;
-                        }
-                    }
-                    int quotedEnd = scanKvConcatValueEnd(input, pos, len, aqAfterKey);
-                    if (quotedEnd > pos) {
-                        replaceEnd = quotedEnd;
-                        aqAtReplaceEnd = aqAfterKey;
-                    } else {
-                        activeQuoteRef[0] = aqAfterKey;
-                        i = pos;
-                        continue;
-                    }
-                } else {
-                    int valEnd = scanKvConcatValueEnd(input, pos, len, aqAfterKey);
-                    if (valEnd <= pos) {
-                        activeQuoteRef[0] = aqAfterKey;
-                        i = pos;
-                        continue;
-                    }
-                    replaceEnd = valEnd;
-                    aqAtReplaceEnd = aqAfterKey;
-                }
+                replaceEnd = valEnd;
             }
             if (out == null) {
                 out = new StringBuilder(len);
@@ -274,11 +203,7 @@ public final class TerminalSessionHybridRagRecall {
             out.append(input, copiedUpTo, keyStart)
                     .append(matchedKey)
                     .append("=[REDACTED]");
-            if (aqAtKeyStart != 0 && aqAtReplaceEnd == 0) {
-                appendClosingQuote(out, aqAtKeyStart);
-            }
             copiedUpTo = replaceEnd;
-            activeQuoteRef[0] = aqAtReplaceEnd;
             i = replaceEnd;
         }
         if (out == null) {
@@ -288,240 +213,38 @@ public final class TerminalSessionHybridRagRecall {
         return out.toString();
     }
 
-    private static int advanceKvQuoteState(String s, int i, int len, int[] activeQuoteRef) {
-        char c = s.charAt(i);
-        if (c == '\r' || c == '\n' || c == '\u0000') {
-            activeQuoteRef[0] = 0;
-            return i + 1;
-        }
-        if (c == '\\') {
-            int bs = 1;
-            while (i + bs < len && s.charAt(i + bs) == '\\') {
-                bs++;
-            }
-            if (i + bs < len) {
-                char after = s.charAt(i + bs);
-                if ((after == 'n' || after == 'r') && (bs & 1) == 1) {
-                    activeQuoteRef[0] = 0;
-                    return i + bs + 1;
-                }
-                if (after == '"' || after == '\'') {
-                    int aq = activeQuoteRef[0];
-                    if (aq == 0) {
-                        if ((bs & 3) == 1) {
-                            activeQuoteRef[0] = (after == '"') ? 3 : 4;
-                        }
-                    } else if (aq == 1 || aq == 2) {
-                        char openQ = (aq == 1) ? '"' : '\'';
-                        if (after == openQ && (bs & 1) == 0) {
-                            activeQuoteRef[0] = 0;
-                        }
-                    } else {
-                        char openQ = (aq == 3) ? '"' : '\'';
-                        if (after == openQ && (bs & 3) == 1) {
-                            activeQuoteRef[0] = 0;
-                        }
-                    }
-                    return i + bs + 1;
-                }
-            }
-            return i + bs;
-        }
-        if (c == '"') {
-            if (activeQuoteRef[0] == 0) {
-                activeQuoteRef[0] = 1;
-            } else if (activeQuoteRef[0] == 1) {
-                activeQuoteRef[0] = 0;
-            }
-            return i + 1;
-        }
-        if (c == '\'') {
-            if (activeQuoteRef[0] == 0) {
-                if (!isEnglishApostrophe(s, i, len)) {
-                    activeQuoteRef[0] = 2;
-                }
-            } else if (activeQuoteRef[0] == 2) {
-                activeQuoteRef[0] = 0;
-            }
-            return i + 1;
-        }
-        return i + 1;
-    }
-
-    private static boolean isEnglishApostrophe(String s, int i, int len) {
-        if (i <= 0 || i + 1 >= len || !isAsciiAlpha(s.charAt(i - 1))) {
-            return false;
-        }
-        char c1 = s.charAt(i + 1);
-        if (c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd') {
-            return i + 2 >= len || !isAsciiAlphaNum(s.charAt(i + 2));
-        }
-        if (i + 2 < len) {
-            char c2 = s.charAt(i + 2);
-            if ((c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') || (c1 == 'l' && c2 == 'l')) {
-                return i + 3 >= len || !isAsciiAlphaNum(s.charAt(i + 3));
-            }
-        }
-        return false;
-    }
-
-    private static boolean isAsciiAlphaNum(char c) {
-        return isAsciiAlpha(c) || (c >= '0' && c <= '9');
-    }
-
-    private static boolean isAsciiAlpha(char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-    }
-
-    private static void appendClosingQuote(StringBuilder out, int qm) {
-        if (qm == 1) {
-            out.append('"');
-        } else if (qm == 2) {
-            out.append('\'');
-        } else if (qm == 3) {
-            out.append("\\\"");
-        } else if (qm == 4) {
-            out.append("\\'");
-        }
-    }
-
-    private static int matchAlreadyRedactedKvValue(
-            String input, int pos, int len, int aqAfterKey, int[] activeQuoteRef) {
+    private static int matchAlreadyRedactedKvValue(String input, int pos, int len) {
         if (input.startsWith("[REDACTED]", pos)) {
             int end = pos + 10;
-            if (isRedactedKvValueBoundary(input, end, len, aqAfterKey)) {
-                activeQuoteRef[0] = aqAfterKey;
+            if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
                 return end;
             }
         }
-        int qm = detectKvQuoteMode(input, pos, len);
-        if (qm != 0) {
-            int adv = kvQuoteAdvance(qm);
-            int afterQ = pos + adv;
-            if (aqAfterKey != 0 && qm == aqAfterKey) {
-                if (input.startsWith("[REDACTED]", afterQ)
-                        && isRedactedKvValueBoundary(input, afterQ + 10, len, 0)) {
-                    activeQuoteRef[0] = 0;
-                    return afterQ + 10;
+        if (pos < len && (input.charAt(pos) == '"' || input.charAt(pos) == '\'')) {
+            char q = input.charAt(pos);
+            if (input.startsWith("[REDACTED]", pos + 1)
+                    && pos + 11 < len
+                    && input.charAt(pos + 11) == q) {
+                int end = pos + 12;
+                if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
+                    return end;
                 }
-                int nextQm = detectKvQuoteMode(input, afterQ, len);
-                if (nextQm != 0) {
-                    int nAdv = kvQuoteAdvance(nextQm);
-                    int inner = afterQ + nAdv;
-                    if (input.startsWith("[REDACTED]", inner)) {
-                        int afterTag = inner + 10;
-                        if (hasKvMatchingClosingQuote(input, afterTag, len, nextQm)
-                                && isRedactedKvValueBoundary(input, afterTag + nAdv, len, 0)) {
-                            activeQuoteRef[0] = 0;
-                            return afterTag + nAdv;
-                        }
-                        if (isEofOrLineBreak(input, afterTag, len)) {
-                            activeQuoteRef[0] = nextQm;
-                            return afterTag;
-                        }
-                    }
-                }
-            } else {
-                if (input.startsWith("[REDACTED]", afterQ)) {
-                    int afterTag = afterQ + 10;
-                    if (hasKvMatchingClosingQuote(input, afterTag, len, qm)
-                            && isRedactedKvValueBoundary(input, afterTag + adv, len, aqAfterKey)) {
-                        activeQuoteRef[0] = aqAfterKey;
-                        return afterTag + adv;
-                    }
-                    if (isEofOrLineBreak(input, afterTag, len)) {
-                        activeQuoteRef[0] = (aqAfterKey != 0) ? aqAfterKey : qm;
-                        return afterTag;
-                    }
+            }
+        }
+        if (pos + 1 < len && input.charAt(pos) == '\\'
+                && (input.charAt(pos + 1) == '"' || input.charAt(pos + 1) == '\'')) {
+            char q = input.charAt(pos + 1);
+            if (input.startsWith("[REDACTED]", pos + 2)
+                    && pos + 13 < len
+                    && input.charAt(pos + 12) == '\\'
+                    && input.charAt(pos + 13) == q) {
+                int end = pos + 14;
+                if (end == len || isUnquotedSecretTerminator(input.charAt(end))) {
+                    return end;
                 }
             }
         }
         return -1;
-    }
-
-    private static boolean isEofOrLineBreak(String s, int pos, int len) {
-        if (pos >= len) {
-            return true;
-        }
-        char c = s.charAt(pos);
-        return c == '\r' || c == '\n' || c == '\u0000' || isLiteralEscapedWhitespace(s, pos, len);
-    }
-
-    private static boolean isRedactedKvValueBoundary(String s, int pos, int len, int enclosingQuote) {
-        if (pos >= len) {
-            return true;
-        }
-        if (enclosingQuote != 0 && hasKvMatchingClosingQuote(s, pos, len, enclosingQuote)) {
-            return true;
-        }
-        return isUnquotedSecretTerminator(s.charAt(pos))
-                || isClosingQuoteRightBoundary(s, pos, len);
-    }
-
-    private static boolean hasKvMatchingClosingQuote(String s, int pos, int len, int qm) {
-        if (qm == 1) {
-            return pos < len && s.charAt(pos) == '"';
-        }
-        if (qm == 2) {
-            return pos < len && s.charAt(pos) == '\'';
-        }
-        if (qm == 3) {
-            return pos + 1 < len && s.charAt(pos) == '\\' && s.charAt(pos + 1) == '"';
-        }
-        if (qm == 4) {
-            return pos + 1 < len && s.charAt(pos) == '\\' && s.charAt(pos + 1) == '\'';
-        }
-        return false;
-    }
-
-    private static boolean startsKvConcatSegment(String s, int pos, int len) {
-        if (pos >= len) {
-            return false;
-        }
-        if (detectKvQuoteMode(s, pos, len) != 0 || s.startsWith("[REDACTED]", pos)) {
-            return true;
-        }
-        return !isUnquotedSecretTerminator(s.charAt(pos))
-                && !isLiteralEscapedWhitespace(s, pos, len);
-    }
-
-    private static int scanKvConcatValueEnd(String input, int pos, int len, int enclosingQuote) {
-        int end = pos;
-        while (end < len) {
-            if (enclosingQuote != 0 && hasKvMatchingClosingQuote(input, end, len, enclosingQuote)) {
-                break;
-            }
-            int segQ = detectKvQuoteMode(input, end, len);
-            if (segQ != 0) {
-                if (enclosingQuote != 0 && segQ == enclosingQuote) {
-                    break;
-                }
-                int qEnd = scanQuotedSecretValueEnd(input, end, enclosingQuote);
-                if (qEnd <= end) {
-                    break;
-                }
-                end = qEnd;
-                if (end < len && startsKvConcatSegment(input, end, len)) {
-                    continue;
-                }
-                break;
-            }
-            if (input.startsWith("[REDACTED]", end)
-                    || (!isUnquotedSecretTerminator(input.charAt(end))
-                            && !isLiteralEscapedWhitespace(input, end, len))) {
-                int uEnd = scanUnquotedSecretValueEnd(input, end, enclosingQuote);
-                if (uEnd <= end) {
-                    break;
-                }
-                end = uEnd;
-                if (end < len && startsKvConcatSegment(input, end, len)) {
-                    continue;
-                }
-                break;
-            }
-            break;
-        }
-        return end;
     }
 
     private static boolean isSecretKeyIdentChar(char c) {
@@ -547,109 +270,19 @@ public final class TerminalSessionHybridRagRecall {
         return null;
     }
 
-    private static int detectKvQuoteMode(String s, int pos, int len) {
-        if (pos >= len) {
-            return 0;
+    private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {
+        int len = s.length();
+        if (keyEnd + 1 < len && s.charAt(keyEnd) == '\\'
+                && (s.charAt(keyEnd + 1) == '"' || s.charAt(keyEnd + 1) == '\'')) {
+            return keyEnd + 2;
         }
-        char c = s.charAt(pos);
-        if (c == '"') {
-            return 1;
+        if (keyEnd < len && (s.charAt(keyEnd) == '"' || s.charAt(keyEnd) == '\'')) {
+            return keyEnd + 1;
         }
-        if (c == '\'') {
-            return 2;
-        }
-        if (c == '\\' && pos + 1 < len) {
-            char next = s.charAt(pos + 1);
-            if (next == '"') {
-                return 3;
-            }
-            if (next == '\'') {
-                return 4;
-            }
-        }
-        return 0;
+        return keyEnd;
     }
 
-    private static int kvQuoteAdvance(int qm) {
-        return qm == 0 ? 0 : (qm <= 2 ? 1 : 2);
-    }
-
-    private static int scanUnquotedSecretValueEnd(String input, int pos, int enclosingQuote) {
-        int len = input.length();
-        int valEnd = pos;
-        while (valEnd < len) {
-            if (input.startsWith("[REDACTED]", valEnd)) {
-                valEnd += 10;
-                continue;
-            }
-            char c = input.charAt(valEnd);
-            if (c == '\\') {
-                if (isLiteralEscapedWhitespace(input, valEnd, len)) {
-                    break;
-                }
-                if (enclosingQuote == 1 || enclosingQuote == 2) {
-                    char q = (enclosingQuote == 1) ? '"' : '\'';
-                    if (valEnd + 1 < len && (input.charAt(valEnd + 1) == q || input.charAt(valEnd + 1) == '\\')) {
-                        valEnd += 2;
-                        continue;
-                    }
-                } else if (enclosingQuote == 3 || enclosingQuote == 4) {
-                    char q = (enclosingQuote == 3) ? '"' : '\'';
-                    int bs = 1;
-                    while (valEnd + bs < len && input.charAt(valEnd + bs) == '\\') {
-                        bs++;
-                    }
-                    if (valEnd + bs < len && input.charAt(valEnd + bs) == q) {
-                        if ((bs & 3) == 1) {
-                            return valEnd + bs - 1;
-                        }
-                        valEnd += bs + 1;
-                        continue;
-                    }
-                    valEnd += bs;
-                    continue;
-                }
-            }
-            if (isUnquotedSecretTerminator(c)) {
-                break;
-            }
-            valEnd++;
-        }
-        return valEnd;
-    }
-
-    private static boolean isClosingQuoteRightBoundary(String s, int afterClose, int len) {
-        if (afterClose >= len) {
-            return true;
-        }
-        char c = s.charAt(afterClose);
-        if (c <= ' ' || c == '\u007F' || isLiteralEscapedWhitespace(s, afterClose, len)) {
-            return true;
-        }
-        return c == ',' || c == ';' || c == '}' || c == ']'
-                || c == ')' || c == '>' || c == '|' || c == '&';
-    }
-
-    private static boolean isLiteralEscapedWhitespace(String s, int pos, int len) {
-        if (s.charAt(pos) != '\\' || pos + 1 >= len) {
-            return false;
-        }
-        char next = s.charAt(pos + 1);
-        return (next == 'n' || next == 'r' || next == 't')
-                && hasOddPrecedingBackslashes(s, pos + 1);
-    }
-
-    private static boolean hasOddPrecedingBackslashes(String s, int idx) {
-        int bs = 0;
-        int j = idx - 1;
-        while (j >= 0 && s.charAt(j) == '\\') {
-            bs++;
-            j--;
-        }
-        return (bs & 1) == 1;
-    }
-
-    private static int scanQuotedSecretValueEnd(String s, int pos, int enclosingQuote) {
+    private static int scanQuotedSecretValueEnd(String s, int pos) {
         int len = s.length();
         if (pos >= len) {
             return -1;
@@ -670,9 +303,6 @@ public final class TerminalSessionHybridRagRecall {
             return -1;
         }
         while (i < len) {
-            if (enclosingQuote != 0 && hasKvMatchingClosingQuote(s, i, len, enclosingQuote)) {
-                return i;
-            }
             char c = s.charAt(i);
             if (escapedQuote) {
                 if (c == '\\') {
@@ -693,16 +323,6 @@ public final class TerminalSessionHybridRagRecall {
                 i++;
             } else {
                 if (c == '\\') {
-                    if (enclosingQuote == 3 || enclosingQuote == 4) {
-                        char eq = (enclosingQuote == 3) ? '"' : '\'';
-                        int bs = 1;
-                        while (i + bs < len && s.charAt(i + bs) == '\\') {
-                            bs++;
-                        }
-                        if (i + bs < len && s.charAt(i + bs) == eq && (bs & 3) == 1) {
-                            return i + bs - 1;
-                        }
-                    }
                     i += (i + 1 < len) ? 2 : 1;
                     continue;
                 }
@@ -716,23 +336,13 @@ public final class TerminalSessionHybridRagRecall {
     }
 
     private static boolean isUnquotedSecretTerminator(char c) {
-        return c <= ' '
-                || c == '\u007F'
-                || Character.isWhitespace(c)
+        return Character.isWhitespace(c)
                 || c == '"'
                 || c == '\''
                 || c == ','
                 || c == '}'
-                || c == '{'
                 || c == ']'
-                || c == '['
-                || c == ';'
-                || c == ')'
-                || c == '('
-                || c == '>'
-                || c == '<'
-                || c == '|'
-                || c == '&';
+                || c == ';';
     }
 
     /**
