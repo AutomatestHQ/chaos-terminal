@@ -172,6 +172,71 @@ public final class TerminalSessionHybridRagRecallTest {
             assertThat(out).as(c[0]).doesNotContain(tail444).doesNotContain("99887766");
             assertThat(TerminalSessionHybridRagRecall.redactSecrets(out)).as(c[0] + " idempotent").isEqualTo(out);
         }
+
+        // #447 regressions: escaped-JSON & single-quoted Bearer/Basic tails, schemeless/custom-scheme Authorization,
+        // prefixed keys/JWTs, 2nd-pass idempotence, and zero O(n^2) ReDoS at 40k & 100k whitespace
+        String ghp447 = "ghp_" + "112233445566";
+        String akia447 = "AK" + "IA1234567890AB";
+        String[][] issue447Vectors = {
+            {"json-bearer-esc-quote-tail", "{\"Authorization\": \"Bearer " + sk444 + "\\\\\\\"" + tail444 + "\"}", "{\"Authorization\": \"Bearer [REDACTED]\"}"},
+            {"esc-json-bearer-tail", "{\\\"Authorization\\\": \\\"Bearer " + sk444 + "\\\\\\\"" + tail444 + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"}"} ,
+            {"esc-json-basic-tail", "{\\\"Authorization\\\": \\\"Basic " + sk444 + "\\\\\\\"" + tail444 + "\\\"}", "{\\\"Authorization\\\": \\\"Basic [REDACTED]\\\"}"} ,
+            {"single-quoted-bearer-tail", "Authorization: 'Bearer " + sk444 + "\\'" + tail444 + "'", "Authorization: 'Bearer [REDACTED]'"},
+            {"single-quoted-basic-tail", "Authorization: 'Basic " + sk444 + "\\'" + tail444 + "'", "Authorization: 'Basic [REDACTED]'"},
+            {"raw-auth-sk-ok", "Authorization: " + sk444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-sk-slash-ok", "Authorization: " + sk444 + "/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-ghp-ok", "Authorization: " + ghp447 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-akia-ok", "Authorization: " + akia447 + " ok", "Authorization: [REDACTED] ok"},
+            {"raw-auth-jwt-ok", "Authorization: " + jwt444 + " ok", "Authorization: [REDACTED] ok"},
+            {"custom-dpop-sk-ok", "Authorization: DPoP " + sk444 + " ok", "Authorization: DPoP [REDACTED] ok"},
+            {"custom-dpop-sk-slash", "Authorization: DPoP " + sk444 + "/" + tail444, "Authorization: DPoP [REDACTED]"},
+            {"raw-auth-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED]"},
+            {"cookie-idempotent", "Cookie: sid=sessVal999", "Cookie: [REDACTED]"},
+            {"kv-sk-slash-tail", "api_key=" + sk444 + "/" + tail444 + " ok", "api_key=[REDACTED] ok"},
+            {"kv-bearer-sk-slash-tail", "TUNNEL_TOKEN=Bearer " + sk444 + "/" + tail444 + " ok", "TUNNEL_TOKEN=[REDACTED] [REDACTED] ok"}
+        };
+        for (String[] c : issue447Vectors) {
+            String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
+            assertThat(out)
+                    .as(c[0])
+                    .isEqualTo(c[2])
+                    .doesNotContain(tail444)
+                    .doesNotContain("99887766")
+                    .doesNotContain("112233445566")
+                    .doesNotContain("1234567890AB")
+                    .doesNotContain("plainsecret123")
+                    .doesNotContain("]]");
+            assertThat(TerminalSessionHybridRagRecall.redactSecrets(out))
+                    .as(c[0] + " 2nd-pass idempotent")
+                    .isEqualTo(out);
+        }
+        String bracketedKv = TerminalSessionHybridRagRecall.redactSecrets("[api_key=" + sk444 + "/" + tail444 + "]");
+        assertThat(bracketedKv).isEqualTo("[api_key=[REDACTED]]").doesNotContain(tail444);
+        assertThat(TerminalSessionHybridRagRecall.redactSecrets(bracketedKv)).isEqualTo(bracketedKv);
+
+        // O(n) ReDoS regression: 40k (within MAX_MTLS_FRAME_BYTES=49152) & 100k spaces must stay < 50ms
+        String ws40k = "authorization:" + " ".repeat(40_000) + "X";
+        String ws100k = "authorization:" + " ".repeat(100_000) + "X";
+        TerminalSessionHybridRagRecall.redactSecrets(ws40k); // JIT warm-up
+        TerminalSessionHybridRagRecall.redactSecrets(ws100k);
+
+        long t40 = System.nanoTime();
+        String out40 = TerminalSessionHybridRagRecall.redactSecrets(ws40k);
+        long ms40 = (System.nanoTime() - t40) / 1_000_000L;
+        assertThat(out40).endsWith("[REDACTED]").doesNotEndWith("X");
+        assertThat(TerminalSessionHybridRagRecall.redactSecrets(out40)).isEqualTo(out40);
+        assertThat(ms40)
+                .as("40k authorization whitespace payload must stay < 50ms (was %d ms)", ms40)
+                .isLessThan(50L);
+
+        long t100 = System.nanoTime();
+        String out100 = TerminalSessionHybridRagRecall.redactSecrets(ws100k);
+        long ms100 = (System.nanoTime() - t100) / 1_000_000L;
+        assertThat(out100).endsWith("[REDACTED]").doesNotEndWith("X");
+        assertThat(TerminalSessionHybridRagRecall.redactSecrets(out100)).isEqualTo(out100);
+        assertThat(ms100)
+                .as("100k authorization whitespace payload must stay < 50ms (was %d ms)", ms100)
+                .isLessThan(50L);
     }
 
     @Test

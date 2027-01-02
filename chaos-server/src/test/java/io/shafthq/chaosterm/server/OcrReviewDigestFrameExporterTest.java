@@ -64,6 +64,56 @@ public class OcrReviewDigestFrameExporterTest {
     }
 
     @Test
+    public void scrubsSchemelessCustomSchemeAndBearerTailVectorsIdempotentlyInLinearTime() {
+        String sk = "sk-" + "99887766";
+        String jwt = "eyJ" + "aaaaaaaaaaa.bbbbbbbbbbb.ccccccccccc";
+        String tail = "tail_secret";
+        String[][] vectors = {
+            {"raw-sk-slash", "Authorization: " + sk + "/" + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-plus", "Authorization: " + sk + "+" + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-dot", "Authorization: " + sk + "." + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-colon", "Authorization: " + sk + ":" + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-eq", "Authorization: " + sk + "=" + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-sk-slash-ok", "Authorization: " + sk + "/" + tail + " ok", "Authorization: [REDACTED_SECRET] ok"},
+            {"raw-sk-slash-kv", "Authorization: " + sk + "/" + tail + " status=200 user=alice", "Authorization: [REDACTED_SECRET] status=200 user=alice"},
+            {"custom-dpop-sk-slash", "Authorization: DPoP " + sk + "/" + tail, "Authorization: DPoP [REDACTED_SECRET]"},
+            {"raw-jwt-slash", "Authorization: " + jwt + "/" + tail, "Authorization: [REDACTED_SECRET]"},
+            {"raw-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED_SECRET]"},
+            {"bearer-esc-json", "{\\\"Authorization\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"}
+        };
+        for (String[] v : vectors) {
+            String out = OcrReviewDigestFrameExporter.scrubSecrets(v[1]);
+            Assertions.assertThat(out)
+                    .as(v[0])
+                    .isEqualTo(v[2])
+                    .doesNotContain(tail)
+                    .doesNotContain("99887766")
+                    .doesNotContain("plainsecret123")
+                    .doesNotContain("]]");
+            Assertions.assertThat(OcrReviewDigestFrameExporter.scrubSecrets(out))
+                    .as(v[0] + " 2nd-pass idempotent")
+                    .isEqualTo(out);
+        }
+        String ws40k = "authorization:" + " ".repeat(40_000) + "X";
+        String ws100k = "authorization:" + " ".repeat(100_000) + "X";
+        OcrReviewDigestFrameExporter.scrubSecrets(ws40k);
+        OcrReviewDigestFrameExporter.scrubSecrets(ws100k);
+        long t0 = System.nanoTime();
+        String out40 = OcrReviewDigestFrameExporter.scrubSecrets(ws40k);
+        long ms40 = (System.nanoTime() - t0) / 1_000_000L;
+        Assertions.assertThat(out40).endsWith("[REDACTED_SECRET]");
+        Assertions.assertThat(OcrReviewDigestFrameExporter.scrubSecrets(out40)).isEqualTo(out40);
+        Assertions.assertThat(ms40).as("40k OCR scrub must stay < 50ms (was %d ms)", ms40).isLessThan(50L);
+
+        long t1 = System.nanoTime();
+        String out100 = OcrReviewDigestFrameExporter.scrubSecrets(ws100k);
+        long ms100 = (System.nanoTime() - t1) / 1_000_000L;
+        Assertions.assertThat(out100).endsWith("[REDACTED_SECRET]");
+        Assertions.assertThat(OcrReviewDigestFrameExporter.scrubSecrets(out100)).isEqualTo(out100);
+        Assertions.assertThat(ms100).as("100k OCR scrub must stay < 50ms (was %d ms)", ms100).isLessThan(50L);
+    }
+
+    @Test
     public void enforces48KibCeilingWithValidClosedJsonAndTruncatedFlag() {
         CoverageStats stats = new CoverageStats(400, 400, 0, 400, 50, 120);
         List<DigestItem> huge = new ArrayList<>();

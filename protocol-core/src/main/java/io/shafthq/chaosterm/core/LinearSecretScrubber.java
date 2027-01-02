@@ -17,6 +17,7 @@ import java.util.List;
 public final class LinearSecretScrubber {
 
     public static final String DEFAULT_REDACTED_TAG = "[REDACTED_TOKEN]";
+    public static final int DEFAULT_MIN_PREFIXED_KEY_SUFFIX_LEN = 8;
 
     private static final String[] KEY_PREFIXES = {
         "sk-ant-", "sk-or-", "sk-proj-", "sk-",
@@ -130,21 +131,64 @@ public final class LinearSecretScrubber {
     }
 
     /**
+     * Shared zero-regex {@code O(n)} scrubber with caller-configurable prefixed-key minimum suffix
+     * length and bare-{@code Bearer} token heuristic.
+     */
+    public static String scrubSecretsWithTags(
+            String raw,
+            String jwtTag,
+            String keyTag,
+            String headerTag,
+            int minPrefixedKeySuffixLen,
+            boolean redactAllLength8BareBearerTokens) {
+        return scrubSecretsWithTagsTracked(
+                raw,
+                jwtTag,
+                keyTag,
+                headerTag,
+                minPrefixedKeySuffixLen,
+                redactAllLength8BareBearerTokens).text();
+    }
+
+    /**
      * Exact {@code O(n)} scrubber returning both scrubbed text and per-character origin offsets
      * across all redaction passes without using sentinel tags or substring searching.
      */
     public static TrackedScrubResult scrubSecretsWithTagsTracked(
             String raw, String jwtTag, String keyTag, String headerTag) {
+        return scrubSecretsWithTagsTracked(
+                raw,
+                jwtTag,
+                keyTag,
+                headerTag,
+                DEFAULT_MIN_PREFIXED_KEY_SUFFIX_LEN,
+                false);
+    }
+
+    /**
+     * Exact {@code O(n)} scrubber returning both scrubbed text and per-character origin offsets
+     * across all redaction passes with caller-configurable prefixed-key suffix threshold and
+     * bare-{@code Bearer} heuristic.
+     */
+    public static TrackedScrubResult scrubSecretsWithTagsTracked(
+            String raw,
+            String jwtTag,
+            String keyTag,
+            String headerTag,
+            int minPrefixedKeySuffixLen,
+            boolean redactAllLength8BareBearerTokens) {
         if (raw == null || raw.isEmpty()) {
             return new TrackedScrubResult("", null);
         }
         String effJwt = (jwtTag == null || jwtTag.isEmpty()) ? DEFAULT_REDACTED_TAG : jwtTag;
         String effKey = (keyTag == null || keyTag.isEmpty()) ? DEFAULT_REDACTED_TAG : keyTag;
         String effHeader = (headerTag == null || headerTag.isEmpty()) ? DEFAULT_REDACTED_TAG : headerTag;
+        int effMinKey = Math.max(1, minPrefixedKeySuffixLen);
         TrackedScrubResult step0 = scrubPemBlocksLinear(new TrackedScrubResult(raw, null), effKey);
-        TrackedScrubResult step1 = scrubAuthHeadersTracked(step0, effHeader);
+        TrackedScrubResult step1 = scrubAuthHeadersTracked(
+                step0, effHeader, effMinKey, redactAllLength8BareBearerTokens);
         TrackedScrubResult step2 = scrubJwtsLinear(step1, effJwt);
-        return scrubPrefixedKeysLinear(step2, effKey);
+        return scrubPrefixedKeysLinear(step2, effKey, effMinKey);
     }
 
     /**
@@ -157,10 +201,18 @@ public final class LinearSecretScrubber {
             return "";
         }
         String effTag = (headerTag == null || headerTag.isEmpty()) ? DEFAULT_REDACTED_TAG : headerTag;
-        return scrubAuthHeadersTracked(new TrackedScrubResult(s, null), effTag).text();
+        return scrubAuthHeadersTracked(
+                new TrackedScrubResult(s, null),
+                effTag,
+                DEFAULT_MIN_PREFIXED_KEY_SUFFIX_LEN,
+                false).text();
     }
 
-    private static TrackedScrubResult scrubAuthHeadersTracked(TrackedScrubResult input, String effTag) {
+    private static TrackedScrubResult scrubAuthHeadersTracked(
+            TrackedScrubResult input,
+            String effTag,
+            int minPrefixedKeySuffixLen,
+            boolean redactAllLength8BareBearerTokens) {
         TrackedScrubResult urlScrubbed = scrubUrlCredentialsTracked(input, effTag);
         String s = urlScrubbed.text();
         int[] srcMap = urlScrubbed.rawSourceIndices();
@@ -169,7 +221,9 @@ public final class LinearSecretScrubber {
         int i = 0;
         while (i < n) {
             if (isValidLeftBoundary(s, i)) {
-                int next = tryMatchHeaderOrBearer(s, srcMap, i, n, out, effTag);
+                int next = tryMatchHeaderOrBearer(
+                        s, srcMap, i, n, out, effTag,
+                        minPrefixedKeySuffixLen, redactAllLength8BareBearerTokens);
                 if (next > i) {
                     i = next;
                     continue;
@@ -454,7 +508,8 @@ public final class LinearSecretScrubber {
         }
     }
 
-    private static TrackedScrubResult scrubPrefixedKeysLinear(TrackedScrubResult input, String keyTag) {
+    private static TrackedScrubResult scrubPrefixedKeysLinear(
+            TrackedScrubResult input, String keyTag, int minPrefixedKeySuffixLen) {
         String s = input.text();
         int[] srcMap = input.rawSourceIndices();
         int n = s.length();
@@ -470,7 +525,7 @@ public final class LinearSecretScrubber {
                         while (j < n && isKeyChar(s.charAt(j))) {
                             j++;
                         }
-                        if (j - (i + prefix.length()) >= 8) {
+                        if (j - (i + prefix.length()) >= minPrefixedKeySuffixLen) {
                             matchedEnd = j;
                             break;
                         }
@@ -497,7 +552,14 @@ public final class LinearSecretScrubber {
     }
 
     private static int tryMatchHeaderOrBearer(
-            String s, int[] srcMap, int start, int n, TrackedBuilder out, String headerTag) {
+            String s,
+            int[] srcMap,
+            int start,
+            int n,
+            TrackedBuilder out,
+            String headerTag,
+            int minPrefixedKeySuffixLen,
+            boolean redactAllLength8BareBearerTokens) {
         if (s.regionMatches(true, start, "x-api-key", 0, 9)) {
             int p = skipOptionalQuote(s, start + 9, n);
             p = skipHorizontalWs(s, p, n);
@@ -547,7 +609,7 @@ public final class LinearSecretScrubber {
                         int quoteMode = (outerQuote != 0) ? outerQuote : detectQuoteMode(s, afterWs, n);
                         int valStart = (outerQuote != 0) ? afterWs : (afterWs + quoteAdvance(quoteMode));
                         int valEnd = scanAuthCredentialValue(
-                                s, valStart, n, quoteMode, isDigest, isMultiParamCapable);
+                                s, valStart, n, quoteMode, isDigest, isMultiParamCapable, headerTag);
                         if (valEnd > valStart) {
                             out.appendFrom(s, srcMap, start, valStart);
                             out.appendTag(headerTag);
@@ -563,7 +625,7 @@ public final class LinearSecretScrubber {
                 if (firstTokEnd > valOrigin) {
                     int afterFirstWs = skipHorizontalWs(s, firstTokEnd, n);
                     if (afterFirstWs > firstTokEnd
-                            && looksLikeCustomAuthScheme(s, valOrigin, firstTokEnd)
+                            && looksLikeCustomAuthScheme(s, valOrigin, firstTokEnd, minPrefixedKeySuffixLen)
                             && !startsWithHeaderKeywordColon(s, afterFirstWs, n)) {
                         int credQuote = (outerQuote != 0)
                                 ? outerQuote
@@ -572,7 +634,7 @@ public final class LinearSecretScrubber {
                                 ? afterFirstWs
                                 : (afterFirstWs + quoteAdvance(credQuote));
                         int credEnd = scanAuthCredentialValue(
-                                s, credStart, n, credQuote, false, true);
+                                s, credStart, n, credQuote, false, true, headerTag);
                         if (credEnd > credStart) {
                             out.appendFrom(s, srcMap, start, credStart);
                             out.appendTag(headerTag);
@@ -598,7 +660,7 @@ public final class LinearSecretScrubber {
                 int quoteMode = detectQuoteMode(s, afterWs, n);
                 int valStart = afterWs + quoteAdvance(quoteMode);
                 int valEnd = scanAuthValue(s, valStart, n, quoteMode);
-                if (looksLikeBearerToken(s, valStart, valEnd)) {
+                if (looksLikeBearerToken(s, valStart, valEnd, redactAllLength8BareBearerTokens)) {
                     out.appendFrom(s, srcMap, start, valStart);
                     out.appendTag(headerTag);
                     return valEnd;
@@ -634,9 +696,10 @@ public final class LinearSecretScrubber {
             int n,
             int quoteMode,
             boolean forceMultiParam,
-            boolean allowMultiParamUpgrade) {
+            boolean allowMultiParamUpgrade,
+            String headerTag) {
         if (forceMultiParam) {
-            return scanLineOrQuotedHeaderValue(s, credStart, n, quoteMode);
+            return scanLineOrQuotedHeaderValue(s, credStart, n, quoteMode, headerTag);
         }
         int singleEnd = scanAuthValue(s, credStart, n, quoteMode);
         if (!allowMultiParamUpgrade || singleEnd <= credStart) {
@@ -646,23 +709,24 @@ public final class LinearSecretScrubber {
                 || containsChar(s, credStart, singleEnd, ':')
                 || (singleEnd < n && (s.charAt(singleEnd) == ',' || s.charAt(singleEnd) == ';'));
         return multiParam
-                ? scanLineOrQuotedHeaderValue(s, credStart, n, quoteMode)
+                ? scanLineOrQuotedHeaderValue(s, credStart, n, quoteMode, headerTag)
                 : singleEnd;
     }
 
-    private static boolean looksLikeCustomAuthScheme(String s, int start, int end) {
+    private static boolean looksLikeCustomAuthScheme(
+            String s, int start, int end, int minPrefixedKeySuffixLen) {
         int len = end - start;
         if (len < 1 || len > 24 || !isAsciiAlphaNum(s.charAt(start))) {
             return false;
         }
         for (String prefix : KEY_PREFIXES) {
             int pLen = prefix.length();
-            if (len >= pLen + 8 && s.startsWith(prefix, start)) {
+            if (len >= pLen + minPrefixedKeySuffixLen && s.startsWith(prefix, start)) {
                 int j = start + pLen;
                 while (j < end && isKeyChar(s.charAt(j))) {
                     j++;
                 }
-                if (j - (start + pLen) >= 8) {
+                if (j - (start + pLen) >= minPrefixedKeySuffixLen) {
                     return false;
                 }
             }
@@ -696,7 +760,7 @@ public final class LinearSecretScrubber {
             p = skipHorizontalWs(s, p + 1, n);
             int quoteMode = detectQuoteMode(s, p, n);
             int valStart = p + quoteAdvance(quoteMode);
-            int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, quoteMode);
+            int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, quoteMode, headerTag);
             if (valEnd > valStart) {
                 out.appendFrom(s, srcMap, start, valStart);
                 out.appendTag(headerTag);
@@ -800,6 +864,9 @@ public final class LinearSecretScrubber {
                     continue;
                 }
             } else {
+                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\'')) {
+                    break;
+                }
                 if (c == '"' || c == '\'' || c == ',' || c == ';' || c == '}' || c == '{'
                         || c == ']' || c == '[' || c == ')' || c == '<' || c == '>') {
                     break;
@@ -815,7 +882,8 @@ public final class LinearSecretScrubber {
      * {@code Authorization: Digest}, or {@code Authorization: AWS4-HMAC-SHA256}) linearly up to
      * its closing quote or line break.
      */
-    private static int scanLineOrQuotedHeaderValue(String s, int start, int n, int quoteMode) {
+    private static int scanLineOrQuotedHeaderValue(
+            String s, int start, int n, int quoteMode, String headerTag) {
         int p = start;
         while (p < n) {
             char c = s.charAt(p);
@@ -849,6 +917,10 @@ public final class LinearSecretScrubber {
                     continue;
                 }
             } else {
+                if (!headerTag.isEmpty() && s.startsWith(headerTag, p)) {
+                    p += headerTag.length();
+                    continue;
+                }
                 if (c == '}' || c == ']' || c == '<' || c == '>') {
                     break;
                 }
@@ -863,12 +935,13 @@ public final class LinearSecretScrubber {
         return p;
     }
 
-    private static boolean looksLikeBearerToken(String s, int start, int end) {
+    private static boolean looksLikeBearerToken(
+            String s, int start, int end, boolean redactAllLength8BareBearerTokens) {
         int len = end - start;
         if (len < 8) {
             return false;
         }
-        if (len >= 20) {
+        if (redactAllLength8BareBearerTokens || len >= 20) {
             return true;
         }
         for (int k = start; k < end; k++) {
