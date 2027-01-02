@@ -24,7 +24,7 @@ public final class McpInterruptCheckpointAndBreakerHudFrameTest {
 
         String dirty = McpInterruptCheckpointAndBreakerHudFrame.renderHudStrip(
                 120,
-                "t\u001B[31m\u001B]52;c;AAAA\u0007\u001BP+q544e\u001B\\\u0090x\u009C\u202E\u2028\u2029\u200B\u2728\u2705\u26A01",
+                "t\u001B[31m\u001B]52;c;AAAA\u001B[31m\u0007\u001BP+q\u0007544e\u001B\\\u0090x\u0007y\u009C\u202E\u2028\u2029\u200B\u200C\uDB40\uDC01\u2728\u2705\u26A01",
                 "a\nb\rc",
                 "   ",
                 null,

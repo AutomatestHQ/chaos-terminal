@@ -32,24 +32,17 @@ public final class TerminalSessionHybridRagRecall {
     private static final double BM25_B = 0.75;
 
     private static final Pattern BEARER_PATTERN = Pattern.compile(
-            "(?i)bearer\\s+[A-Za-z0-9._\\-]{12,}");
+            "(?i)bearer\\s+[A-Za-z0-9._\\-+/=]{12,}");
     private static final Pattern SECRET_KV_PATTERN = Pattern.compile(
-            "(?i)(api[_-]?key|token|password|passwd)\\s*[=:]\\s*[^\\s\"']+");
+            "(?i)(api[_-]?key|token|password|passwd)\\s*[=:]\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s\"']+)");
 
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)"
-                    + "|\u001B[ -/]*[0-~]");
-
-    private static final List<Pattern> DESTRUCTIVE_PATTERNS = List.of(
-            Pattern.compile("(?i)rm\\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)[a-z]*\\s+/"),
-            Pattern.compile("(?i)mkfs\\."),
-            Pattern.compile("(?i)dd\\s+if=/dev/zero"),
-            Pattern.compile("(?i)chmod\\s+-R\\s+777\\s+/"),
-            Pattern.compile(":\\(\\)\\{:\\|:\\&\\};:"));
+    private static final Pattern MKFS_PATTERN = Pattern.compile(
+            "(?i)(?:^|[\\s;|&(])(?:/[a-z0-9._/-]*/)?mkfs(?:\\.[a-z0-9_+-]+|\\s+-t\\s+[a-z0-9_+-]+)(?=$|[\\s;|&)])");
+    private static final Pattern DD_ZERO_PATTERN = Pattern.compile(
+            "(?i)(?:^|[\\s;|&(])(?:/[a-z0-9._/-]*/)?dd\\b[^;|&\\n]*\\bif=/dev/zero(?=$|[\\s;|&)])");
+    private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
+            ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
+    private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n]+");
 
     private static final Pattern NON_TOKEN_SPLIT = Pattern.compile("[^a-z0-9]+");
 
@@ -107,7 +100,8 @@ public final class TerminalSessionHybridRagRecall {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String withoutBearer = BEARER_PATTERN.matcher(text).replaceAll("Bearer [REDACTED]");
+        String sanitized = stripEscapesAndControls(text, true, false);
+        String withoutBearer = BEARER_PATTERN.matcher(sanitized).replaceAll("Bearer [REDACTED]");
         return SECRET_KV_PATTERN.matcher(withoutBearer).replaceAll("$1=[REDACTED]");
     }
 
@@ -115,11 +109,8 @@ public final class TerminalSessionHybridRagRecall {
         if (!Double.isFinite(relevance) || relevance < 0.0 || relevance > 1.0) {
             throw new IllegalArgumentException("relevance must be finite and in [0.0, 1.0]: " + relevance);
         }
-        String sanitized = sanitize(command);
-        for (Pattern pattern : DESTRUCTIVE_PATTERNS) {
-            if (pattern.matcher(sanitized).find()) {
-                return CragStripStatus.INCORRECT;
-            }
+        if (isDestructiveCommand(command)) {
+            return CragStripStatus.INCORRECT;
         }
         if (relevance >= 0.70) {
             return CragStripStatus.CORRECT;
@@ -128,6 +119,134 @@ public final class TerminalSessionHybridRagRecall {
             return CragStripStatus.AMBIGUOUS;
         }
         return CragStripStatus.INCORRECT;
+    }
+
+    private static boolean isDestructiveCommand(String command) {
+        if (command == null || command.isEmpty()) {
+            return false;
+        }
+        String cleaned = stripEscapesAndControls(command, true, true);
+        StringBuilder norm = new StringBuilder(cleaned.length());
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (c == '"' || c == '\'' || c == '\\') {
+                continue;
+            }
+            if (c == '\t' || c == '\r') {
+                norm.append(' ');
+                continue;
+            }
+            norm.append(c);
+        }
+        String normalized = norm.toString().replaceAll(" +", " ").trim();
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        if (FORK_BOMB_PATTERN.matcher(normalized).find()
+                || MKFS_PATTERN.matcher(normalized).find()
+                || DD_ZERO_PATTERN.matcher(normalized).find()) {
+            return true;
+        }
+        for (String segment : SHELL_SEGMENT_SPLIT.split(normalized)) {
+            if (isDestructiveRmOrChmodSegment(segment.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDestructiveRmOrChmodSegment(String segment) {
+        if (segment.isEmpty()) {
+            return false;
+        }
+        String[] tokens = segment.split("\\s+");
+        int idx = 0;
+        while (idx < tokens.length) {
+            String tok = tokens[idx];
+            if (tok.equals("sudo") || tok.equals("env") || tok.equals("command")) {
+                idx++;
+                continue;
+            }
+            if (tok.indexOf('=') > 0 && !tok.startsWith("-")) {
+                idx++;
+                continue;
+            }
+            break;
+        }
+        if (idx >= tokens.length) {
+            return false;
+        }
+        String cmd = tokens[idx].toLowerCase(Locale.ROOT);
+        int slash = cmd.lastIndexOf('/');
+        String baseCmd = slash >= 0 ? cmd.substring(slash + 1) : cmd;
+        if ("rm".equals(baseCmd)) {
+            boolean recursive = false;
+            boolean force = false;
+            boolean hasRootTarget = false;
+            boolean endOfOptions = false;
+            for (int i = idx + 1; i < tokens.length; i++) {
+                String tok = tokens[i];
+                if (!endOfOptions && "--".equals(tok)) {
+                    endOfOptions = true;
+                    continue;
+                }
+                if (!endOfOptions && tok.startsWith("--")) {
+                    String lowOpt = tok.toLowerCase(Locale.ROOT);
+                    if ("--recursive".equals(lowOpt)) {
+                        recursive = true;
+                    } else if ("--force".equals(lowOpt)) {
+                        force = true;
+                    }
+                    continue;
+                }
+                if (!endOfOptions && tok.startsWith("-") && tok.length() > 1) {
+                    String flags = tok.substring(1).toLowerCase(Locale.ROOT);
+                    if (flags.indexOf('r') >= 0) {
+                        recursive = true;
+                    }
+                    if (flags.indexOf('f') >= 0) {
+                        force = true;
+                    }
+                    continue;
+                }
+                if (tok.startsWith("/")) {
+                    hasRootTarget = true;
+                }
+            }
+            return recursive && force && hasRootTarget;
+        }
+        if ("chmod".equals(baseCmd)) {
+            boolean recursive = false;
+            boolean mode777 = false;
+            boolean hasRootTarget = false;
+            boolean endOfOptions = false;
+            for (int i = idx + 1; i < tokens.length; i++) {
+                String tok = tokens[i];
+                if (!endOfOptions && "--".equals(tok)) {
+                    endOfOptions = true;
+                    continue;
+                }
+                if (!endOfOptions && tok.startsWith("--")) {
+                    if ("--recursive".equalsIgnoreCase(tok)) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if (!endOfOptions && tok.startsWith("-") && tok.length() > 1) {
+                    if (tok.substring(1).indexOf('R') >= 0) {
+                        recursive = true;
+                    }
+                    continue;
+                }
+                if (tok.matches("0*777")) {
+                    mode777 = true;
+                } else if (tok.startsWith("/")) {
+                    hasRootTarget = true;
+                }
+            }
+            return recursive && mode777 && hasRootTarget;
+        }
+        return false;
     }
 
     public static List<RecallHit> hybridRecall(String query, List<TerminalRecord> records) {
@@ -222,10 +341,13 @@ public final class TerminalSessionHybridRagRecall {
             String startId,
             Map<String, TerminalRecord> index,
             int maxHops) {
+        if (maxHops < 0) {
+            throw new IllegalArgumentException("maxHops must be >= 0: " + maxHops);
+        }
         if (startId == null || startId.isBlank() || index == null || index.isEmpty()) {
             return new ErrorFixChain(List.of(), 0, false);
         }
-        int cap = Math.max(1, Math.min(maxHops, MAX_FIX_HOPS));
+        int cap = Math.min(maxHops, MAX_FIX_HOPS);
         Set<String> visited = new LinkedHashSet<>();
         boolean cycleDetected = false;
         String current = startId;
@@ -340,16 +462,121 @@ public final class TerminalSessionHybridRagRecall {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(c)) {
+        return stripEscapesAndControls(raw, false, false).trim();
+    }
+
+    private static String stripEscapesAndControls(String input, boolean preserveWhitespace, boolean stripZwj) {
+        int len = input.length();
+        StringBuilder out = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            char c = input.charAt(i);
+            if (c == '\u001B') {
+                if (i + 1 >= len) {
+                    break;
+                }
+                char next = input.charAt(i + 1);
+                if (next == '[') {
+                    i = skipCsi(input, i + 2);
+                } else if (next == ']') {
+                    i = skipStringSequence(input, i + 2, true);
+                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
+                    i = skipStringSequence(input, i + 2, false);
+                } else {
+                    i = skipEscFinal(input, i + 1);
+                }
                 continue;
             }
-            sb.append(c);
+            if (c == '\u009B') {
+                i = skipCsi(input, i + 1);
+                continue;
+            }
+            if (c == '\u009D') {
+                i = skipStringSequence(input, i + 1, true);
+                continue;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i = skipStringSequence(input, i + 1, false);
+                continue;
+            }
+            if (preserveWhitespace && (c == '\t' || c == '\n' || c == '\r')) {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(input.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, input.charAt(i + 1));
+                    if (cp < 0xE0000 || cp > 0xE007F) {
+                        out.append(c).append(input.charAt(i + 1));
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
+            if (isUnsafeControlOrBidi(c) || (stripZwj && c == '\u200D')) {
+                i++;
+                continue;
+            }
+            out.append(c);
+            i++;
         }
-        return sb.toString().trim();
+        return out.toString();
+    }
+
+    private static int skipCsi(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x40 && c <= 0x7E) {
+                return i + 1;
+            }
+            if (c < 0x20 || c > 0x3F) {
+                return i;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipStringSequence(String s, int i, boolean allowBel) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (allowBel && c == '\u0007') {
+                return i + 1;
+            }
+            if (c == '\u009C') {
+                return i + 1;
+            }
+            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
+                return i + 2;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipEscFinal(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c <= 0x2F) {
+                i++;
+                continue;
+            }
+            if (c >= 0x30 && c <= 0x7E) {
+                return i + 1;
+            }
+            return i;
+        }
+        return len;
     }
 
     private static boolean isUnsafeControlOrBidi(char c) {

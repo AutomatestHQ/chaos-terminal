@@ -34,6 +34,14 @@ public final class SkillEvaluatorPocketHudFrameTest {
                 .contains("!OVLP")
                 .contains(SkillEvaluatorPocketHudFrame.ALERT_HEX);
 
+        String zeroLoaded = SkillEvaluatorPocketHudFrame.renderStrip(
+                -0.0, "F", 0, 0, 0, 0.0, -0.0, -0.0, 120);
+        assertThat(zeroLoaded)
+                .contains("SKE 0.0(F)")
+                .contains("CI[0.00,0.00]")
+                .contains(SkillEvaluatorPocketHudFrame.ALERT_HEX)
+                .doesNotContain("-0.0");
+
         String legacyHex = String.format(Locale.ROOT, "#%06x", (0x005 << 12) | 0x596);
         assertThat(healthy.toLowerCase(Locale.ROOT)).doesNotContain(legacyHex);
         assertThat(degraded.toLowerCase(Locale.ROOT)).doesNotContain(legacyHex);
@@ -60,8 +68,8 @@ public final class SkillEvaluatorPocketHudFrameTest {
 
     @Test
     public void wrapAltScreenSanitizesEscapesAndEnforcesByteCap() {
-        String dirty = "OK\u001B[?1049l\u001B[2J\u001B]52;c;AAAA\u0007\u001BP+q544e\u001B\\"
-                + "\u0090dcs\u009C\u202E\u2066\u2028\u2029\u061C\u200B\uFEFF\n\rEND";
+        String dirty = "OK\u001B[?1049l\u001B[2J\u001B]52;c;AAAA\u001B[31m\u0007\u001BP+q\u0007544e\u001B\\"
+                + "\u0090dcs\u0007x\u009C\u202E\u2066\u2028\u2029\u061C\u200B\u200C\u200E\u200F\uFEFF\uDB40\uDC01\n\rEND";
         String wrapped = SkillEvaluatorPocketHudFrame.wrapAltScreen(dirty);
         assertThat(wrapped)
                 .startsWith(SkillEvaluatorPocketHudFrame.ALT_SCREEN_ON)

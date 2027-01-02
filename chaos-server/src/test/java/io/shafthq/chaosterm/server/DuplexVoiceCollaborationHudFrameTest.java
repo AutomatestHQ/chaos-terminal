@@ -48,7 +48,7 @@ public final class DuplexVoiceCollaborationHudFrameTest {
 
     @Test
     public void sanitizesAnsiAndBidiBeforeStateResolutionAndClampsNarrowColumns() {
-        String dirtyState = "\u001B[31mSTANDBY_PAUSED\u001B]52;c;AAA\u0007\u202E\u2728";
+        String dirtyState = "\u001B[31mSTANDBY_PAUSED\u001B]52;c;AAA\u001B[31m\u0007\u001BPfoo\u0007bar\u001B\\\u202E\uDB40\uDC01\u2728";
         assertThat(DuplexVoiceCollaborationHudFrame.isStandbyWakeBlocked(dirtyState, true)).isTrue();
         assertThat(DuplexVoiceCollaborationHudFrame.resolveStatusColor(dirtyState, true))
                 .isEqualTo(DuplexVoiceCollaborationHudFrame.CALIBER_ALERT_CRIMSON);

@@ -56,7 +56,7 @@ public final class MicroGenPtyGrammarAndTurnHudFrameTest {
                 .contains("\"color\":\"#94A3B8\"");
 
         String escaped = MicroGenPtyGrammarAndTurnHudFrame.buildHudStrip(
-                "ACTIVE", "a\"b\\c\u001B[31m\u001B]0;x\u0007\u001BP+q544e\u001B\\\u202E\u2028\u2029\u200B\n");
+                "ACTIVE", "a\"b\\c\u001B[31m\u001B]0;x\u001B[31m\u0007\u001BP+q\u0007544e\u001B\\\u202E\u2028\u2029\u200B\u200C\uDB40\uDC01\n");
         assertThat(escaped)
                 .contains("\"session\":\"a\\\"b\\\\c\"")
                 .doesNotContain("\u001B", "544e", "\u202E", "\u2028", "\u2029", "\u200B", "\n");

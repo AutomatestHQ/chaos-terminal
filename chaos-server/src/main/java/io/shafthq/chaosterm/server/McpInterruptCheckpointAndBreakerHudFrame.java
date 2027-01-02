@@ -6,7 +6,6 @@ import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 
 /**
  * Pure JDK 17 HUD frame formatter, UTF-8 safe 256 KiB payload truncator, process-group
@@ -27,13 +26,6 @@ public final class McpInterruptCheckpointAndBreakerHudFrame {
     public static final String CALIBER_SIGNAL_CYAN = "#61D4FF";
 
     private static final String TRUNCATION_SUFFIX = "...[TRUNCATED_256KIB]";
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)"
-                    + "|\u001B[ -/]*[0-~]");
 
     private final Set<Long> trackedProcessGroups = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, String> authCache = new ConcurrentHashMap<>();
@@ -145,24 +137,119 @@ public final class McpInterruptCheckpointAndBreakerHudFrame {
     }
 
     private static String sanitizeField(String raw) {
-        if (raw == null) {
+        if (raw == null || raw.isEmpty()) {
             return "-";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
+        int len = raw.length();
+        StringBuilder sb = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            char c = raw.charAt(i);
+            if (c == '\u001B') {
+                if (i + 1 >= len) {
+                    break;
+                }
+                char next = raw.charAt(i + 1);
+                if (next == '[') {
+                    i = skipCsi(raw, i + 2);
+                } else if (next == ']') {
+                    i = skipStringSequence(raw, i + 2, true);
+                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
+                    i = skipStringSequence(raw, i + 2, false);
+                } else {
+                    i = skipEscFinal(raw, i + 1);
+                }
+                continue;
+            }
+            if (c == '\u009B') {
+                i = skipCsi(raw, i + 1);
+                continue;
+            }
+            if (c == '\u009D') {
+                i = skipStringSequence(raw, i + 1, true);
+                continue;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i = skipStringSequence(raw, i + 1, false);
+                continue;
+            }
             if (c == '\r' || c == '\n') {
                 sb.append(' ');
+                i++;
                 continue;
             }
-            if (isUnsafeOrDingbat(c)) {
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
+                    if (cp < 0xE0000 || cp > 0xE007F) {
+                        sb.append(c).append(raw.charAt(i + 1));
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
                 continue;
             }
-            sb.append(c);
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
+            if (!isUnsafeOrDingbat(c)) {
+                sb.append(c);
+            }
+            i++;
         }
         String cleaned = sb.toString().trim();
         return cleaned.isEmpty() ? "-" : cleaned;
+    }
+
+    private static int skipCsi(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x40 && c <= 0x7E) {
+                return i + 1;
+            }
+            if (c < 0x20 || c > 0x3F) {
+                return i;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipStringSequence(String s, int i, boolean allowBel) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (allowBel && c == '\u0007') {
+                return i + 1;
+            }
+            if (c == '\u009C') {
+                return i + 1;
+            }
+            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
+                return i + 2;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipEscFinal(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c <= 0x2F) {
+                i++;
+                continue;
+            }
+            if (c >= 0x30 && c <= 0x7E) {
+                return i + 1;
+            }
+            return i;
+        }
+        return len;
     }
 
     private static String trimTrailingBoundary(String text) {

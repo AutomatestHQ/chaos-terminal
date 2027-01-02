@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.regex.Pattern;
 
 /**
  * Clean-room governor for ChaosTerminal mobile command/session switcher Combobox (DT17),
@@ -21,9 +20,6 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
     public static final int MIN_ANDROID_TOUCH_DP = 48;
     public static final int MIN_TOUCH_GAP_DP = 8;
     public static final double MAX_STAGGER_MS = 180.0;
-
-    private static final Pattern ALT_SCREEN_PRIVATE_CSI = Pattern.compile(
-            "(?:\u001B\\[|\u009B)\\?(?:[0-9;]*;)?(?:1049|1047|47)(?:;[0-9;]*)?[hl]");
 
     private TerminalCommandComboboxAndSafeAreaGovernor() {
     }
@@ -210,10 +206,60 @@ public final class TerminalCommandComboboxAndSafeAreaGovernor {
      */
     public static boolean isSigwinchFreePayloadWithinCap(String frameText) {
         Objects.requireNonNull(frameText, "frameText");
-        if (ALT_SCREEN_PRIVATE_CSI.matcher(frameText).find()) {
+        if (containsAltScreenPrivateCsi(frameText)) {
             return false;
         }
         int bytes = frameText.getBytes(StandardCharsets.UTF_8).length;
         return bytes <= Math.min(MAX_PAYLOAD_BYTES, MAX_MTLS_FRAME_BYTES);
+    }
+
+    private static boolean containsAltScreenPrivateCsi(String text) {
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            int paramStart;
+            if (c == '\u001B' && i + 2 < len && text.charAt(i + 1) == '[' && text.charAt(i + 2) == '?') {
+                paramStart = i + 3;
+            } else if (c == '\u009B' && i + 1 < len && text.charAt(i + 1) == '?') {
+                paramStart = i + 2;
+            } else {
+                continue;
+            }
+            int j = paramStart;
+            int currentParam = 0;
+            boolean hasDigits = false;
+            boolean matchedMode = false;
+            while (j < len) {
+                char ch = text.charAt(j);
+                if (ch >= '0' && ch <= '9') {
+                    hasDigits = true;
+                    currentParam = currentParam > 10_000 ? 10_000 : (currentParam * 10) + (ch - '0');
+                    j++;
+                } else if (ch == ';') {
+                    if (hasDigits && (currentParam == 1049 || currentParam == 1047 || currentParam == 47)) {
+                        matchedMode = true;
+                    }
+                    currentParam = 0;
+                    hasDigits = false;
+                    j++;
+                } else if (ch == 'h' || ch == 'l') {
+                    if (hasDigits && (currentParam == 1049 || currentParam == 1047 || currentParam == 47)) {
+                        matchedMode = true;
+                    }
+                    if (matchedMode) {
+                        return true;
+                    }
+                    i = j;
+                    break;
+                } else {
+                    i = j - 1;
+                    break;
+                }
+            }
+            if (j >= len) {
+                break;
+            }
+        }
+        return false;
     }
 }

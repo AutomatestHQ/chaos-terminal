@@ -18,10 +18,10 @@ public final class TerminalSessionHybridRagRecallTest {
 
     @Test
     public void redactsBearerAndKeyValueSecrets() {
-        String bearer = "Bear" + "er " + "tok_" + "1234567890ab";
-        String kv = "api_" + "key=" + "syn" + "99";
-        String tok = "tok" + "en:" + "abc" + "123";
-        String pwd = "pass" + "wd=" + "hunt" + "er2";
+        String bearer = "Bear" + "er " + "tok_" + "1234+567/890==";
+        String kv = "api_" + "key=" + "\"syn" + "99\"";
+        String tok = "tok" + "en:" + "'abc" + "123'";
+        String pwd = "pass" + "wd=" + "\u001B[31mhunt" + "er2\u001B[0m";
 
         String redacted = TerminalSessionHybridRagRecall.redactSecrets(
                 "curl -H '" + bearer + "' " + kv + " " + tok + " " + pwd);
@@ -30,7 +30,8 @@ public final class TerminalSessionHybridRagRecallTest {
                 .contains("api_key=[REDACTED]")
                 .contains("token=[REDACTED]")
                 .contains("passwd=[REDACTED]")
-                .doesNotContain("tok_" + "1234567890ab")
+                .doesNotContain("tok_" + "1234+567/890==")
+                .doesNotContain("890==")
                 .doesNotContain("syn" + "99")
                 .doesNotContain("abc" + "123")
                 .doesNotContain("hunt" + "er2");
@@ -40,13 +41,35 @@ public final class TerminalSessionHybridRagRecallTest {
     public void guardsDestructiveCommandsEvenWhenAnsiSplitAndValidatesRelevanceBounds() {
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm \u001B[31m-rf /", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm -r -f /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm -f -r /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm --recursive --force /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm -rf -- /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm -rf \"/\"", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("\\rm \"-rf\" /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("r\u200Dm -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("r\uDB40\uDC01m -rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm \u001B]0;x\u001B[31m\u0007-rf /", 0.99))
+                .isEqualTo(CragStripStatus.INCORRECT);
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("mkfs.ext4 /dev/sda1", 0.95))
                 .isEqualTo(CragStripStatus.INCORRECT);
-        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("dd if=/dev/zero of=/dev/sda", 0.90))
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("mkfs -t ext4 /dev/sda1", 0.95))
                 .isEqualTo(CragStripStatus.INCORRECT);
-        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R 777 /etc", 0.85))
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("dd if=\"/dev/zero\" of=/dev/sda", 0.90))
                 .isEqualTo(CragStripStatus.INCORRECT);
-        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(":(){:|:&};:", 0.80))
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod --recursive 0777 -- /etc", 0.85))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod 777 -R /etc", 0.85))
+                .isEqualTo(CragStripStatus.INCORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(":() { : | : & }; :", 0.80))
                 .isEqualTo(CragStripStatus.INCORRECT);
 
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("git status", 0.70))
@@ -111,6 +134,14 @@ public final class TerminalSessionHybridRagRecallTest {
         assertThat(capped.recordIds()).containsExactly("l1", "l2", "l3", "l4");
         assertThat(capped.hopsUsed()).isEqualTo(3);
         assertThat(capped.cycleDetected()).isFalse();
+
+        ErrorFixChain zeroHop = TerminalSessionHybridRagRecall.chainErrorToFix("l1", index, 0);
+        assertThat(zeroHop.recordIds()).containsExactly("l1");
+        assertThat(zeroHop.hopsUsed()).isZero();
+        assertThat(zeroHop.cycleDetected()).isFalse();
+
+        assertThatThrownBy(() -> TerminalSessionHybridRagRecall.chainErrorToFix("l1", index, -1))
+                .isInstanceOf(IllegalArgumentException.class);
 
         ErrorFixChain empty = TerminalSessionHybridRagRecall.chainErrorToFix(" ", index, 2);
         assertThat(empty.recordIds()).isEmpty();

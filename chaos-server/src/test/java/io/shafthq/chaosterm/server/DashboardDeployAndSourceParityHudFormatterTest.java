@@ -151,6 +151,18 @@ public final class DashboardDeployAndSourceParityHudFormatterTest {
 
         assertThat(DashboardDeployAndSourceParityHudFormatter.clampToCols("AB\u200DCD", 3))
                 .isEqualTo("AB");
+        assertThat(DashboardDeployAndSourceParityHudFormatter.clampToCols("AB\u200D", 10))
+                .isEqualTo("AB");
+
+        HudState negZero = new HudState(
+                "US",
+                List.of(0.5),
+                List.of(new SourceStatus("metrics", true, 1)),
+                -0.0,
+                true, true, true, true, false);
+        FormattedFrame negZeroFrame = DashboardDeployAndSourceParityHudFormatter.format(negZero, 80);
+        assertThat(negZeroFrame.parityOk()).isTrue();
+        assertThat(negZeroFrame.payload()).contains("PARITY OK dE=0.000").doesNotContain("-0.000");
 
         assertThatThrownBy(() -> DashboardDeployAndSourceParityHudFormatter.format(state, 1))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -169,10 +181,10 @@ public final class DashboardDeployAndSourceParityHudFormatterTest {
         String dirty = "SAFE"
                 + "\u001B[31mevil\u001B[0m"
                 + "\u009B32m"
-                + "\u001B]0;title\u0007"
+                + "\u001B]0;title\u001B[31m\u0007"
                 + "\u009D52;c;AAAA\u009C"
-                + "\u001BP+q544e\u001B\\"
-                + "\u0090dcs\u009C"
+                + "\u001BP+q\u0007544e\u001B\\"
+                + "\u0090dcs\u0007tail\u009C"
                 + "\u001B_apc\u001B\\"
                 + "\u009Fapc2\u009C"
                 + "\u001B^pm\u001B\\"
@@ -181,7 +193,7 @@ public final class DashboardDeployAndSourceParityHudFormatterTest {
                 + "\u0098sos2\u009C"
                 + "\u202A\u202B\u202C\u202D\u202E"
                 + "\u2066\u2067\u2068\u2069"
-                + "\u061C\u2028\u2029"
+                + "\u061C\u200E\u200F\u2028\u2029"
                 + "\u200B\u200C\uFEFF"
                 + "\uDB40\uDC01\uDB40\uDC7F"
                 + "RED\u200DJOINED";

@@ -92,20 +92,21 @@ public final class DashboardDeployAndSourceParityHudFormatter {
         int maxVisible = Math.max(1, effectiveCols - 1);
         boolean noData = state.sources().stream().noneMatch(SourceStatus::connected);
         double deltaE = state.brandDeltaEOk();
-        boolean parityOk = Double.isFinite(deltaE)
-                && deltaE >= 0.0
-                && deltaE <= MAX_PARITY_DELTA_E_OK;
+        double normalizedDeltaE = deltaE == 0.0 ? 0.0 : deltaE;
+        boolean parityOk = Double.isFinite(normalizedDeltaE)
+                && normalizedDeltaE >= 0.0
+                && normalizedDeltaE <= MAX_PARITY_DELTA_E_OK;
 
         String[] rawLines = {
             "CALIBER v2.1 UDB HUD | " + sanitize(state.regionLabel()),
             "GEO " + renderHalfBlockStrip(state.barHeights(), noData),
             renderSourceLine(state.sources(), noData),
             parityOk
-                    ? String.format(Locale.ROOT, "PARITY OK dE=%.3f", deltaE)
+                    ? String.format(Locale.ROOT, "PARITY OK dE=%.3f", normalizedDeltaE)
                     : String.format(
                             Locale.ROOT,
                             "PARITY DRIFT dE=%.3f",
-                            Double.isFinite(deltaE) ? deltaE : 9.999),
+                            Double.isFinite(normalizedDeltaE) ? normalizedDeltaE : 9.999),
             String.format(
                     Locale.ROOT,
                     "[IMG:%s] [CACHE:%s] [RLS:%s] [PUB:%s]",
@@ -157,13 +158,7 @@ public final class DashboardDeployAndSourceParityHudFormatter {
             return "";
         }
         int cpCount = line.codePointCount(0, line.length());
-        if (cpCount <= maxCols) {
-            if (Character.isHighSurrogate(line.charAt(line.length() - 1))) {
-                return line.substring(0, line.length() - 1);
-            }
-            return line;
-        }
-        int endIndex = line.offsetByCodePoints(0, maxCols);
+        int endIndex = cpCount <= maxCols ? line.length() : line.offsetByCodePoints(0, maxCols);
         while (endIndex > 0) {
             char prev = line.charAt(endIndex - 1);
             if (prev == '\u200D' || Character.isHighSurrogate(prev)) {
@@ -172,7 +167,7 @@ public final class DashboardDeployAndSourceParityHudFormatter {
                 break;
             }
         }
-        return line.substring(0, endIndex);
+        return endIndex == line.length() ? line : line.substring(0, endIndex);
     }
 
     public static int maxVisibleLineWidth(String framedPayload) {
@@ -279,7 +274,7 @@ public final class DashboardDeployAndSourceParityHudFormatter {
                 } else if (next == ']') {
                     i = skipStringSequence(input, i + 2, true);
                 } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(input, i + 2, true);
+                    i = skipStringSequence(input, i + 2, false);
                 } else {
                     i = skipEscFinal(input, i + 1);
                 }
@@ -289,8 +284,12 @@ public final class DashboardDeployAndSourceParityHudFormatter {
                 i = skipCsi(input, i + 1);
                 continue;
             }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+            if (c == '\u009D') {
                 i = skipStringSequence(input, i + 1, true);
+                continue;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i = skipStringSequence(input, i + 1, false);
                 continue;
             }
             if (preserveNewlines && c == '\n') {
@@ -382,6 +381,8 @@ public final class DashboardDeployAndSourceParityHudFormatter {
         return (c >= '\u202A' && c <= '\u202E')
                 || (c >= '\u2066' && c <= '\u2069')
                 || c == '\u061C'
+                || c == '\u200E'
+                || c == '\u200F'
                 || c == '\u2028'
                 || c == '\u2029'
                 || c == '\u200B'

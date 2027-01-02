@@ -3,7 +3,6 @@ package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * Pure-JDK 17 ?1049h-safe, SIGWINCH-free Caliber HUD formatter and policy guard
@@ -24,14 +23,6 @@ public final class DuplexVoiceCollaborationHudFrame {
     public static final int MAX_MTLS_FRAME_BYTES = 49_152;
 
     private static final int MAX_SINGLE_FRAME_BARGE_IN_MS = 20;
-
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)"
-                    + "|\u001B[ -/]*[0-~]");
 
     private DuplexVoiceCollaborationHudFrame() {
     }
@@ -125,16 +116,110 @@ public final class DuplexVoiceCollaborationHudFrame {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
-            if (isUnsafeChar(c)) {
+        int len = raw.length();
+        StringBuilder sb = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            char c = raw.charAt(i);
+            if (c == '\u001B') {
+                if (i + 1 >= len) {
+                    break;
+                }
+                char next = raw.charAt(i + 1);
+                if (next == '[') {
+                    i = skipCsi(raw, i + 2);
+                } else if (next == ']') {
+                    i = skipStringSequence(raw, i + 2, true);
+                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
+                    i = skipStringSequence(raw, i + 2, false);
+                } else {
+                    i = skipEscFinal(raw, i + 1);
+                }
                 continue;
             }
-            sb.append(c);
+            if (c == '\u009B') {
+                i = skipCsi(raw, i + 1);
+                continue;
+            }
+            if (c == '\u009D') {
+                i = skipStringSequence(raw, i + 1, true);
+                continue;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
+                i = skipStringSequence(raw, i + 1, false);
+                continue;
+            }
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
+                    if (cp < 0xE0000 || cp > 0xE007F) {
+                        sb.append(c).append(raw.charAt(i + 1));
+                    }
+                    i += 2;
+                } else {
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
+            if (!isUnsafeChar(c)) {
+                sb.append(c);
+            }
+            i++;
         }
         return sb.toString().trim();
+    }
+
+    private static int skipCsi(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x40 && c <= 0x7E) {
+                return i + 1;
+            }
+            if (c < 0x20 || c > 0x3F) {
+                return i;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipStringSequence(String s, int i, boolean allowBel) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (allowBel && c == '\u0007') {
+                return i + 1;
+            }
+            if (c == '\u009C') {
+                return i + 1;
+            }
+            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
+                return i + 2;
+            }
+            i++;
+        }
+        return len;
+    }
+
+    private static int skipEscFinal(String s, int i) {
+        int len = s.length();
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c <= 0x2F) {
+                i++;
+                continue;
+            }
+            if (c >= 0x30 && c <= 0x7E) {
+                return i + 1;
+            }
+            return i;
+        }
+        return len;
     }
 
     private static boolean isUnsafeChar(char c) {
