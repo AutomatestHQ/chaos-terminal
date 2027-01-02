@@ -175,11 +175,12 @@ final class ChaosTerminalAppModel: ObservableObject {
         case .sessionExited(let sid, let exitCode):
             viewport.append("[session \(sid)] exited (code \(exitCode))")
             if sid == sessionActionsModel.sessionId {
+                let existing = sessions.first(where: { $0.sessionId == sid })
                 sessionActionsModel = CaliberSessionActionsSheetModel(
                     sessionId: sid,
-                    title: sessionActionsModel.headerTitle,
-                    backend: "tmux",
-                    cwd: "~",
+                    title: existing?.title ?? sessionActionsModel.headerTitle,
+                    backend: existing?.backend ?? "tmux",
+                    cwd: existing?.cwd ?? "~",
                     isRunning: false
                 )
             }
@@ -282,7 +283,15 @@ final class ChaosTerminalAppModel: ObservableObject {
         case .saved:
             if case .found(var persisted) = vault.loadVault() {
                 persisted.activeHostId = profile.hostId
-                _ = vault.saveVault(persisted)
+                guard vault.saveVault(persisted) == .saved else {
+                    let msg = "Unable to persist active host selection to Keychain."
+                    pairingErrorMessage = msg
+                    throw NSError(
+                        domain: "CaliberPairing",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: msg]
+                    )
+                }
             }
             loadPersistedProfiles()
             activeHostId = profile.hostId
@@ -359,13 +368,13 @@ final class ChaosTerminalAppModel: ObservableObject {
             statusToastMessage = "Live TLS 1.3 transport unavailable on this platform"
             return
         }
-        let targetSessionId = activeSessionId
         Task { @MainActor in
             do {
                 if !self.isTransportConnected {
                     try await client.connect(profile: active, preference: active.endpointPreference)
                 }
-                try await client.sendCommandLine(trimmed, sessionId: targetSessionId)
+                let liveSessionId = self.activeSessionId
+                try await client.sendCommandLine(trimmed, sessionId: liveSessionId)
             } catch {
                 let redacted = CaliberAsyncActionStateMachine.redactErrorMessage(error.localizedDescription)
                 self.viewport.append("[error] Send failed: \(redacted)")
@@ -394,18 +403,23 @@ final class ChaosTerminalAppModel: ObservableObject {
     func handleSessionAction(_ kind: CaliberSessionActionKind) {
         let now = Date().timeIntervalSince1970
         let targetSessionId = sessionActionsModel.sessionId
+        let targetSessionTitle = sessionActionsModel.headerTitle
+        let existingSession = sessions.first(where: { $0.sessionId == targetSessionId })
         switch kind {
         case .rename:
             sessionActionsModel.resetArm()
             terminateArmed = false
             let candidate = renameSessionInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            let nextTitle = candidate.isEmpty ? sessionActionsModel.headerTitle : candidate
-            _ = vault.setCustomSessionName(sessionId: targetSessionId, customName: nextTitle)
+            let nextTitle = candidate.isEmpty ? targetSessionTitle : candidate
+            let saveRes = vault.setCustomSessionName(sessionId: targetSessionId, customName: nextTitle)
+            if saveRes != .saved {
+                statusToastMessage = "Keychain busy; retrying live rename"
+            }
             sessionActionsModel = CaliberSessionActionsSheetModel(
                 sessionId: targetSessionId,
                 title: nextTitle,
-                backend: "tmux",
-                cwd: "~",
+                backend: existingSession?.backend ?? "tmux",
+                cwd: existingSession?.cwd ?? "~",
                 isRunning: sessionActionsModel.isRunning
             )
             showSessionActionsSheet = false
@@ -434,7 +448,7 @@ final class ChaosTerminalAppModel: ObservableObject {
             Task { @MainActor in
                 do {
                     try await client.detachSession(sessionId: targetSessionId)
-                    self.statusToastMessage = "Detached from \(self.sessionActionsModel.headerTitle)"
+                    self.statusToastMessage = "Detached from \(targetSessionTitle)"
                 } catch {
                     self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
                         error.localizedDescription
@@ -453,8 +467,8 @@ final class ChaosTerminalAppModel: ObservableObject {
                 Task { @MainActor in
                     do {
                         try await client.terminateSession(sessionId: targetSessionId, force: false)
-                        self.viewport.append("[session \(targetSessionId)] Terminate sent")
-                        self.statusToastMessage = "Terminated \(self.sessionActionsModel.headerTitle)"
+                        self.viewport.append("[session \(targetSessionId)] Terminate requested")
+                        self.statusToastMessage = "Terminate requested for \(targetSessionTitle)"
                     } catch {
                         self.statusToastMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
                             error.localizedDescription

@@ -1380,6 +1380,11 @@ public struct CaliberAsyncActionStateMachine: Sendable, Equatable {
             with: "[REDACTED]",
             options: .regularExpression
         )
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?:\\[[0-9A-Fa-f:]{2,}\\]|\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b)(?::\\d{1,5})?",
+            with: "[REDACTED_HOST]",
+            options: .regularExpression
+        )
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
             return defaultErrorMessage

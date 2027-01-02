@@ -305,9 +305,8 @@ public final class CaliberAvCaptureQrViewController: UIViewController, AVCapture
             blue: 42.0 / 255.0,
             alpha: 1.0
         )
-        _ = configureSessionIfNeeded()
         if isCaptureActive {
-            startCaptureIfReady()
+            startCaptureOnSessionQueue()
         }
     }
 
@@ -317,13 +316,17 @@ public final class CaliberAvCaptureQrViewController: UIViewController, AVCapture
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
-        stopCaptureSynchronously()
+        stopCaptureOnSessionQueue()
         super.viewWillDisappear(animated)
     }
 
     deinit {
-        if captureSession.isRunning {
-            captureSession.stopRunning()
+        let session = captureSession
+        let queue = sessionQueue
+        queue.async {
+            if session.isRunning {
+                session.stopRunning()
+            }
         }
     }
 
@@ -331,22 +334,27 @@ public final class CaliberAvCaptureQrViewController: UIViewController, AVCapture
         if active {
             isCaptureActive = true
             guard isViewLoaded else { return }
-            if configureSessionIfNeeded() {
-                startCaptureIfReady()
-            }
+            startCaptureOnSessionQueue()
         } else {
-            stopCaptureSynchronously()
+            stopCaptureOnSessionQueue()
         }
     }
 
     func stopCaptureSynchronously() {
+        stopCaptureOnSessionQueue()
+    }
+
+    private func stopCaptureOnSessionQueue() {
         isCaptureActive = false
-        if captureSession.isRunning {
-            captureSession.stopRunning()
+        let session = captureSession
+        sessionQueue.async {
+            if session.isRunning {
+                session.stopRunning()
+            }
         }
     }
 
-    private func configureSessionIfNeeded() -> Bool {
+    private func configureSessionOnSessionQueue() -> Bool {
         if isConfigured {
             return true
         }
@@ -378,12 +386,18 @@ public final class CaliberAvCaptureQrViewController: UIViewController, AVCapture
             }
             metadataOutput.metadataObjectTypes = [.qr]
 
-            let layer = AVCaptureVideoPreviewLayer(session: captureSession)
-            layer.videoGravity = .resizeAspectFill
-            layer.frame = view.bounds
-            view.layer.insertSublayer(layer, at: 0)
-            previewLayer = layer
             isConfigured = true
+            let session = captureSession
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.previewLayer == nil {
+                    let layer = AVCaptureVideoPreviewLayer(session: session)
+                    layer.videoGravity = .resizeAspectFill
+                    layer.frame = self.view.bounds
+                    self.view.layer.insertSublayer(layer, at: 0)
+                    self.previewLayer = layer
+                }
+            }
             return true
         } catch {
             reportUnavailableOnce()
@@ -391,12 +405,18 @@ public final class CaliberAvCaptureQrViewController: UIViewController, AVCapture
         }
     }
 
-    private func startCaptureIfReady() {
-        guard isConfigured, isCaptureActive, !captureSession.isRunning else {
-            return
-        }
+    private func startCaptureOnSessionQueue() {
         sessionQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
+            guard self.isCaptureActive else {
+                if self.captureSession.isRunning {
+                    self.captureSession.stopRunning()
+                }
+                return
+            }
+            guard self.configureSessionOnSessionQueue() else {
+                return
+            }
             guard self.isCaptureActive, !self.captureSession.isRunning else {
                 return
             }
@@ -793,22 +813,39 @@ public struct CaliberQrPairingSheetView: View {
         case .manualFallback(let reason):
             manualFallbackSection(reason: reason, pal: pal)
 
-        case .paired:
-            HStack(spacing: 10) {
+        case .paired(let pairedUri):
+            VStack(alignment: .leading, spacing: 10) {
                 if pairAction.machine.phase == .error {
                     Text("Unable to finish pairing. Retry or paste the URI manually.")
                         .font(.system(size: CaliberTerminalTokens.chromeTextSecondaryPt, weight: .medium))
                         .foregroundStyle(pal.errorText)
+                    CaliberAsyncActionButton(
+                        idleTitle: "Retry Pair",
+                        loadingTitle: "Pairing...",
+                        variant: .quietSecondaryK03,
+                        cancelOnDisappear: true,
+                        controller: pairAction
+                    ) {
+                        do {
+                            try await onPaired(pairedUri)
+                            onDismiss()
+                        } catch {
+                            pairingErrorMessage = error.localizedDescription
+                            throw error
+                        }
+                    }
                 } else {
-                    ProgressView()
-                    Text("Saving SPKI-pinned workstation profile...")
-                        .font(.system(size: CaliberTerminalTokens.chromeTextPrimaryPt, weight: .medium))
-                        .foregroundStyle(pal.ink)
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Saving SPKI-pinned workstation profile...")
+                            .font(.system(size: CaliberTerminalTokens.chromeTextPrimaryPt, weight: .medium))
+                            .foregroundStyle(pal.ink)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 96, alignment: .leading)
             .padding(.horizontal, 12)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Pairing workstation")
         }
     }

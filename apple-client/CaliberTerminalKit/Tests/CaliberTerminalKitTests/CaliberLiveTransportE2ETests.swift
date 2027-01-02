@@ -322,6 +322,9 @@ if __name__ == "__main__":
             let bcLine = isCa
                 ? "basicConstraints=critical,CA:TRUE"
                 : "basicConstraints=critical,CA:FALSE"
+            let kuLine = isCa
+                ? "keyUsage = critical, keyCertSign, cRLSign"
+                : "keyUsage = critical, digitalSignature"
             let cfg = """
             [req]
             distinguished_name = dn
@@ -333,7 +336,7 @@ if __name__ == "__main__":
 
             [v3_ext]
             \(bcLine)
-            keyUsage = critical, digitalSignature, keyCertSign
+            \(kuLine)
             subjectAltName = IP:127.0.0.1
             """
             try cfg.write(to: cfgUrl, atomically: true, encoding: .utf8)
@@ -584,11 +587,15 @@ if __name__ == "__main__":
 """#
 
         private let lock = NSLock()
+        private let writeLock = NSLock()
+        private let ioQueue = DispatchQueue(label: "io.shafthq.chaosterm.e2e.linux-tls-io", attributes: .concurrent)
         private var process: Process?
         private var stdinHandle: FileHandle?
         private var lineReader: PipeLineReader?
         private var scriptUrl: URL?
         private var receiveBuffer = Data()
+        private var fragmentedOpcode: UInt8?
+        private var fragmentedPayload = Data()
         private var closed = false
 
         func connect(target: CaliberTransportTarget) async throws {
@@ -613,10 +620,12 @@ if __name__ == "__main__":
             self.lineReader = reader
             self.scriptUrl = tmpScript
             self.receiveBuffer = Data()
+            self.fragmentedOpcode = nil
+            self.fragmentedPayload = Data()
             self.closed = false
             lock.unlock()
 
-            guard let hsLine = reader.readLine(),
+            guard let hsLine = await readLineAsync(reader: reader),
                   let hsObj = try? JSONSerialization.jsonObject(with: Data(hsLine.utf8)) as? [String: Any],
                   let tlsVersion = hsObj["tlsVersion"] as? String,
                   let chainB64 = hsObj["chainDer"] as? [String]
@@ -643,14 +652,14 @@ if __name__ == "__main__":
 
             let wsKey = CaliberRfc6455Codec.generateWebSocketKey()
             let expectedAccept = CaliberRfc6455Codec.expectedAcceptHeader(for: wsKey)
-            let upgradeReq = CaliberRfc6455Codec.buildUpgradeRequest(
+            let upgradeReq = try CaliberRfc6455Codec.buildUpgradeRequest(
                 host: target.host,
                 port: target.port,
                 path: target.wsPath,
                 webSocketKey: wsKey
             )
             try sendRaw(upgradeReq)
-            let headerData = try readUpgradeHeaders()
+            let headerData = try await readUpgradeHeaders()
             try CaliberRfc6455Codec.validateUpgradeResponse(headerData, expectedAccept: expectedAccept)
         }
 
@@ -673,8 +682,8 @@ if __name__ == "__main__":
                     return nil
                 }
                 if let frame = try CaliberRfc6455Codec.decodeServerFrame(from: &receiveBuffer) {
-                    lock.unlock()
                     if frame.opcode == CaliberRfc6455Codec.opcodePing {
+                        lock.unlock()
                         if let pong = try? CaliberRfc6455Codec.encodeClientFrame(
                             opcode: CaliberRfc6455Codec.opcodePong,
                             payload: frame.payload
@@ -684,21 +693,62 @@ if __name__ == "__main__":
                         continue
                     }
                     if frame.opcode == CaliberRfc6455Codec.opcodePong {
+                        lock.unlock()
                         continue
                     }
                     if frame.opcode == CaliberRfc6455Codec.opcodeClose {
+                        lock.unlock()
                         await close()
                         return nil
                     }
-                    guard let text = String(data: frame.payload, encoding: .utf8) else {
-                        throw CaliberTransportError.protocolError("Invalid UTF-8 frame")
+                    if frame.opcode == CaliberRfc6455Codec.opcodeText
+                        || frame.opcode == CaliberRfc6455Codec.opcodeBinary {
+                        if fragmentedOpcode != nil {
+                            lock.unlock()
+                            throw CaliberTransportError.protocolError("New data frame started before FIN")
+                        }
+                        if frame.fin {
+                            lock.unlock()
+                            guard let text = String(data: frame.payload, encoding: .utf8) else {
+                                throw CaliberTransportError.protocolError("Invalid UTF-8 frame")
+                            }
+                            return text
+                        }
+                        fragmentedOpcode = frame.opcode
+                        fragmentedPayload = frame.payload
+                        lock.unlock()
+                        continue
                     }
-                    return text
+                    if frame.opcode == CaliberRfc6455Codec.opcodeContinuation {
+                        guard fragmentedOpcode != nil else {
+                            lock.unlock()
+                            throw CaliberTransportError.protocolError("Unexpected continuation frame")
+                        }
+                        if fragmentedPayload.count + frame.payload.count > CaliberRfc6455Codec.maxPayloadBytes {
+                            lock.unlock()
+                            throw CaliberTransportError.frameTooLarge
+                        }
+                        fragmentedPayload.append(frame.payload)
+                        if frame.fin {
+                            let full = fragmentedPayload
+                            fragmentedOpcode = nil
+                            fragmentedPayload = Data()
+                            lock.unlock()
+                            guard let text = String(data: full, encoding: .utf8) else {
+                                throw CaliberTransportError.protocolError("Invalid UTF-8 fragmented frame")
+                            }
+                            return text
+                        }
+                        lock.unlock()
+                        continue
+                    }
+                    lock.unlock()
+                    throw CaliberTransportError.protocolError("Unsupported opcode")
                 }
                 let reader = lineReader
                 lock.unlock()
 
-                guard let chunk = readNextRxChunk(reader: reader), !chunk.isEmpty else {
+                guard let chunk = await readNextRxChunkAsync(reader: reader), !chunk.isEmpty else {
                     await close()
                     return nil
                 }
@@ -715,22 +765,35 @@ if __name__ == "__main__":
                 return
             }
             closed = true
-            let inH = stdinHandle
-            stdinHandle = nil
             let proc = process
             process = nil
             let script = scriptUrl
             scriptUrl = nil
             lineReader = nil
             receiveBuffer = Data()
+            fragmentedOpcode = nil
+            fragmentedPayload = Data()
             lock.unlock()
 
+            writeLock.lock()
+            let inH = stdinHandle
+            stdinHandle = nil
             if let inH {
                 try? inH.write(contentsOf: Data("CLOSE\n".utf8))
                 try? inH.close()
             }
+            writeLock.unlock()
+
             if let proc {
-                proc.waitUntilExit()
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    ioQueue.async {
+                        if proc.isRunning {
+                            proc.terminate()
+                        }
+                        proc.waitUntilExit()
+                        cont.resume()
+                    }
+                }
             }
             if let script {
                 try? FileManager.default.removeItem(at: script)
@@ -744,37 +807,51 @@ if __name__ == "__main__":
         }
 
         private func writeLine(_ line: String) {
-            lock.lock()
-            let handle = stdinHandle
-            lock.unlock()
-            guard let handle else { return }
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            guard let handle = stdinHandle else { return }
             try? handle.write(contentsOf: Data((line + "\n").utf8))
         }
 
         private func sendRaw(_ data: Data) throws {
-            lock.lock()
-            let handle = stdinHandle
-            let alreadyClosed = closed
-            lock.unlock()
-            guard !alreadyClosed, let handle else {
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            guard !isChannelClosed(), let handle = stdinHandle else {
                 throw CaliberTransportError.notConnected
             }
             let line = "TX \(data.base64EncodedString())\n"
             try handle.write(contentsOf: Data(line.utf8))
         }
 
-        private func readNextRxChunk(reader: PipeLineReader?) -> Data? {
+        private func readLineAsync(reader: PipeLineReader?) async -> String? {
             guard let reader else { return nil }
-            while let line = reader.readLine() {
-                if line == "EOF" { return nil }
-                if line.hasPrefix("RX ") {
-                    return Data(base64Encoded: String(line.dropFirst(3)))
+            return await withCheckedContinuation { cont in
+                ioQueue.async {
+                    cont.resume(returning: reader.readLine())
                 }
             }
-            return nil
         }
 
-        private func readUpgradeHeaders() throws -> Data {
+        private func readNextRxChunkAsync(reader: PipeLineReader?) async -> Data? {
+            guard let reader else { return nil }
+            return await withCheckedContinuation { cont in
+                ioQueue.async {
+                    while let line = reader.readLine() {
+                        if line == "EOF" {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        if line.hasPrefix("RX ") {
+                            cont.resume(returning: Data(base64Encoded: String(line.dropFirst(3))))
+                            return
+                        }
+                    }
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+
+        private func readUpgradeHeaders() async throws -> Data {
             let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
             while true {
                 lock.lock()
@@ -786,7 +863,7 @@ if __name__ == "__main__":
                 }
                 let reader = lineReader
                 lock.unlock()
-                guard let chunk = readNextRxChunk(reader: reader), !chunk.isEmpty else {
+                guard let chunk = await readNextRxChunkAsync(reader: reader), !chunk.isEmpty else {
                     throw CaliberTransportError.handshakeFailed("EOF before HTTP 101 headers")
                 }
                 lock.lock()
@@ -809,38 +886,40 @@ if __name__ == "__main__":
 
     private final class EventCollector: @unchecked Sendable {
         private let lock = NSLock()
+        private let timeoutQueue = DispatchQueue(label: "io.shafthq.chaosterm.e2e.waiter-timeout")
         private var events: [CaliberTransportEvent] = []
-        private var outputWaiters: [(String, CheckedContinuation<Void, Never>)] = []
-        private var exitWaiters: [(String, CheckedContinuation<Void, Never>)] = []
+        private var nextWaiterId: UInt64 = 1
+        private var outputWaiters: [(UInt64, String, CheckedContinuation<Bool, Never>)] = []
+        private var exitWaiters: [(UInt64, String, CheckedContinuation<Bool, Never>)] = []
 
         func record(_ event: CaliberTransportEvent) {
-            var toResume: [CheckedContinuation<Void, Never>] = []
+            var toResume: [CheckedContinuation<Bool, Never>] = []
             lock.lock()
             events.append(event)
             if case .outputReceived(_, let text, _) = event {
-                var remaining: [(String, CheckedContinuation<Void, Never>)] = []
-                for (needle, cont) in outputWaiters {
-                    if text.contains(needle) {
-                        toResume.append(cont)
+                var remaining: [(UInt64, String, CheckedContinuation<Bool, Never>)] = []
+                for entry in outputWaiters {
+                    if text.contains(entry.1) {
+                        toResume.append(entry.2)
                     } else {
-                        remaining.append((needle, cont))
+                        remaining.append(entry)
                     }
                 }
                 outputWaiters = remaining
             } else if case .sessionExited(let sid, _) = event {
-                var remaining: [(String, CheckedContinuation<Void, Never>)] = []
-                for (targetSid, cont) in exitWaiters {
-                    if sid == targetSid {
-                        toResume.append(cont)
+                var remaining: [(UInt64, String, CheckedContinuation<Bool, Never>)] = []
+                for entry in exitWaiters {
+                    if sid == entry.1 {
+                        toResume.append(entry.2)
                     } else {
-                        remaining.append((targetSid, cont))
+                        remaining.append(entry)
                     }
                 }
                 exitWaiters = remaining
             }
             lock.unlock()
             for cont in toResume {
-                cont.resume()
+                cont.resume(returning: true)
             }
         }
 
@@ -850,8 +929,8 @@ if __name__ == "__main__":
             return events
         }
 
-        func waitForOutput(containing needle: String) async {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        func waitForOutput(containing needle: String, timeoutSeconds: Double = 10.0) async -> Bool {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 lock.lock()
                 let alreadyFound = events.contains {
                     if case .outputReceived(_, let text, _) = $0 {
@@ -861,16 +940,29 @@ if __name__ == "__main__":
                 }
                 if alreadyFound {
                     lock.unlock()
-                    cont.resume()
+                    cont.resume(returning: true)
                     return
                 }
-                outputWaiters.append((needle, cont))
+                let wid = nextWaiterId
+                nextWaiterId &+= 1
+                outputWaiters.append((wid, needle, cont))
                 lock.unlock()
+                timeoutQueue.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    if let idx = self.outputWaiters.firstIndex(where: { $0.0 == wid }) {
+                        let removed = self.outputWaiters.remove(at: idx)
+                        self.lock.unlock()
+                        removed.2.resume(returning: false)
+                    } else {
+                        self.lock.unlock()
+                    }
+                }
             }
         }
 
-        func waitForSessionExited(sessionId: String) async {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        func waitForSessionExited(sessionId: String, timeoutSeconds: Double = 10.0) async -> Bool {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 lock.lock()
                 let alreadyFound = events.contains {
                     if case .sessionExited(let sid, _) = $0 {
@@ -880,11 +972,24 @@ if __name__ == "__main__":
                 }
                 if alreadyFound {
                     lock.unlock()
-                    cont.resume()
+                    cont.resume(returning: true)
                     return
                 }
-                exitWaiters.append((sessionId, cont))
+                let wid = nextWaiterId
+                nextWaiterId &+= 1
+                exitWaiters.append((wid, sessionId, cont))
                 lock.unlock()
+                timeoutQueue.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    if let idx = self.exitWaiters.firstIndex(where: { $0.0 == wid }) {
+                        let removed = self.exitWaiters.remove(at: idx)
+                        self.lock.unlock()
+                        removed.2.resume(returning: false)
+                    } else {
+                        self.lock.unlock()
+                    }
+                }
             }
         }
     }
@@ -919,16 +1024,19 @@ if __name__ == "__main__":
         XCTAssertEqual(sessions[0].sessionId, "sess-1")
 
         try await client.sendCommandLine("echo hello-pdca2", sessionId: "sess-1")
-        await collector.waitForOutput(containing: "hello-pdca2")
+        let gotEcho = await collector.waitForOutput(containing: "hello-pdca2")
+        XCTAssertTrue(gotEcho, "Timed out waiting for SESSION_OUTPUT echo")
 
         try await client.sendControlKey("CTRL+C", sessionId: "sess-1")
-        await collector.waitForOutput(containing: "^C")
+        let gotCtrlC = await collector.waitForOutput(containing: "^C")
+        XCTAssertTrue(gotCtrlC, "Timed out waiting for CTRL+C echo")
 
         try await client.sendResize(sessionId: "sess-1", cols: 120, rows: 40)
         try await client.renameSession(sessionId: "sess-1", title: "Build Shell")
         try await client.detachSession(sessionId: "sess-1")
         try await client.terminateSession(sessionId: "sess-1", force: true)
-        await collector.waitForSessionExited(sessionId: "sess-1")
+        let gotExit = await collector.waitForSessionExited(sessionId: "sess-1")
+        XCTAssertTrue(gotExit, "Timed out waiting for SESSION_EXITED")
         await client.disconnect()
 
         server.stop()
@@ -1150,13 +1258,43 @@ if __name__ == "__main__":
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         )
 
-        let reqBytes = CaliberRfc6455Codec.buildUpgradeRequest(
+        let reqBytes = try CaliberRfc6455Codec.buildUpgradeRequest(
             host: "127.0.0.1",
             port: 9443,
             path: "/chaosterm/ws",
             webSocketKey: "dGhlIHNhbXBsZSBub25jZQ=="
         )
         XCTAssertTrue(String(decoding: reqBytes, as: UTF8.self).contains("GET /chaosterm/ws HTTP/1.1\r\n"))
+
+        // CRLF / header-injection rejection in buildUpgradeRequest & resolveTargets.
+        XCTAssertThrowsError(
+            try CaliberRfc6455Codec.buildUpgradeRequest(
+                host: "127.0.0.1",
+                port: 9443,
+                path: "/ws\r\nX-Injected: 1",
+                webSocketKey: "dGhlIHNhbXBsZSBub25jZQ=="
+            )
+        )
+        XCTAssertThrowsError(
+            try CaliberRfc6455Codec.buildUpgradeRequest(
+                host: "127.0.0.1\r\nEvil: 1",
+                port: 9443,
+                path: "/ws",
+                webSocketKey: "dGhlIHNhbXBsZSBub25jZQ=="
+            )
+        )
+        let crlfRelayProfile = CaliberPersistedHostProfile(
+            hostId: "crlf-test",
+            displayName: "CRLF",
+            lanHost: "",
+            lanPort: 9443,
+            internetEndpoint: "wss://relay.example.invalid/ws%0D%0AX-Injected:%201",
+            currentSpkiSha256Hex: String(repeating: "a", count: 64)
+        )
+        XCTAssertTrue(
+            CaliberTransportTarget.resolveTargets(for: crlfRelayProfile, preference: .internetOnly).isEmpty,
+            "Percent-encoded CRLF in relay path must be rejected fail-closed"
+        )
 
         let goodResp = Data(
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n".utf8
@@ -1171,21 +1309,55 @@ if __name__ == "__main__":
             try CaliberRfc6455Codec.validateUpgradeResponse(badResp, expectedAccept: "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
         )
 
-        // Masked round-trip & partial read & oversized rejection.
+        // Client frame is masked (RFC 6455 §5.1); decodeServerFrame must reject masked server frames.
         let payload = Data("hello-rfc6455".utf8)
-        let encoded = try CaliberRfc6455Codec.encodeClientFrame(
+        let clientEncoded = try CaliberRfc6455Codec.encodeClientFrame(
             opcode: CaliberRfc6455Codec.opcodeText,
             payload: payload,
             maskKey: [0x12, 0x34, 0x56, 0x78]
         )
-        var partial = Data(encoded.prefix(4))
+        XCTAssertEqual(clientEncoded[1] & 0x80, 0x80)
+        var maskedServerFrame = clientEncoded
+        XCTAssertThrowsError(
+            try CaliberRfc6455Codec.decodeServerFrame(from: &maskedServerFrame),
+            "Masked server-to-client frame must be rejected per RFC 6455"
+        )
+
+        // Unmasked server frame round-trip & partial read.
+        var unmaskedServer = Data([0x81, UInt8(payload.count)])
+        unmaskedServer.append(payload)
+        var partial = Data(unmaskedServer.prefix(4))
         XCTAssertNil(try CaliberRfc6455Codec.decodeServerFrame(from: &partial))
-        var full = encoded
+        var full = unmaskedServer
         let decoded = try CaliberRfc6455Codec.decodeServerFrame(from: &full)
         XCTAssertEqual(decoded?.fin, true)
         XCTAssertEqual(decoded?.opcode, CaliberRfc6455Codec.opcodeText)
         XCTAssertEqual(decoded?.payload, payload)
         XCTAssertTrue(full.isEmpty)
+
+        // Non-minimal 16-bit length rejected.
+        var nonMinimal16 = Data([0x81, 126, 0x00, 0x05, 0x61, 0x62, 0x63, 0x64, 0x65])
+        XCTAssertThrowsError(try CaliberRfc6455Codec.decodeServerFrame(from: &nonMinimal16))
+
+        // Locked-build AUTH_HELLO HMAC-SHA256 transcript helper (RFC 4231 test vector check too).
+        let rfc4231Mac = CaliberSpkiPinVerifier.hmacSha256Hex(
+            key: Data(repeating: 0x0b, count: 20),
+            message: Data("Hi There".utf8)
+        )
+        XCTAssertEqual(
+            rfc4231Mac,
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        )
+        let transcriptMac = CaliberSpkiPinVerifier.computeAuthHelloTranscriptHmacHex(
+            installationSaltHex: "00112233445566778899aabbccddeeff",
+            idToken: "tok",
+            clientAndroidIdHash: nil,
+            clientDeviceSealHash: "seal",
+            timestampMs: 1_700_000_000_000,
+            nonceHex: String(repeating: "a", count: 32),
+            serverSpkiHex: String(repeating: "b", count: 64)
+        )
+        XCTAssertEqual(transcriptMac?.count, 64)
 
         // Oversized payload rejected.
         let huge = Data(repeating: 0x41, count: CaliberRfc6455Codec.maxPayloadBytes + 1)

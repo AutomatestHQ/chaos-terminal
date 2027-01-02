@@ -186,7 +186,7 @@ public enum CaliberSpkiPinVerifier {
         }
 
         var tbsReader = certReader.slice(of: tbsSeq)
-        try skipOptionalVersion(in: &tbsReader, bytes: bytes)
+        let version = try skipOptionalVersion(in: &tbsReader, bytes: bytes)
         _ = try tbsReader.expectTag(0x02) // serialNumber
         _ = try tbsReader.expectTag(0x30) // signature
         _ = try tbsReader.expectTag(0x30) // issuer
@@ -201,6 +201,7 @@ public enum CaliberSpkiPinVerifier {
         guard !spkiReader.hasMore else {
             throw CaliberTransportError.invalidCertificateChain
         }
+        _ = try parseTbsTrailingFields(in: &tbsReader, bytes: bytes, version: version)
 
         return Data(bytes[spkiSeq.tlvStart..<spkiSeq.tlvEnd])
     }
@@ -227,7 +228,7 @@ public enum CaliberSpkiPinVerifier {
         }
 
         var tbsReader = certReader.slice(of: tbsSeq)
-        try skipOptionalVersion(in: &tbsReader, bytes: bytes)
+        let version = try skipOptionalVersion(in: &tbsReader, bytes: bytes)
         _ = try tbsReader.expectTag(0x02) // serialNumber
         _ = try tbsReader.expectTag(0x30) // signature
         _ = try tbsReader.expectTag(0x30) // issuer
@@ -242,6 +243,14 @@ public enum CaliberSpkiPinVerifier {
             throw CaliberTransportError.invalidCertificateChain
         }
 
+        return try parseTbsTrailingFields(in: &tbsReader, bytes: bytes, version: version)
+    }
+
+    private static func parseTbsTrailingFields(
+        in tbsReader: inout Asn1DerReader,
+        bytes: [UInt8],
+        version: Int
+    ) throws -> Bool {
         // Optional issuerUniqueID [1], subjectUniqueID [2], extensions [3].
         var isCa = false
         var sawBasicConstraints = false
@@ -252,17 +261,19 @@ public enum CaliberSpkiPinVerifier {
         while tbsReader.hasMore {
             let field = try tbsReader.readTlv()
             if field.tag == 0x81 {
-                guard !sawIssuerUid, !sawSubjectUid, !sawExtensions else {
+                guard version >= 1, !sawIssuerUid, !sawSubjectUid, !sawExtensions else {
                     throw CaliberTransportError.invalidCertificateChain
                 }
+                try validateBitString(bytes: bytes, tlv: field)
                 sawIssuerUid = true
             } else if field.tag == 0x82 {
-                guard !sawSubjectUid, !sawExtensions else {
+                guard version >= 1, !sawSubjectUid, !sawExtensions else {
                     throw CaliberTransportError.invalidCertificateChain
                 }
+                try validateBitString(bytes: bytes, tlv: field)
                 sawSubjectUid = true
             } else if field.tag == 0xA3 {
-                guard !sawExtensions else {
+                guard version == 2, !sawExtensions else {
                     throw CaliberTransportError.invalidCertificateChain
                 }
                 sawExtensions = true
@@ -384,7 +395,7 @@ public enum CaliberSpkiPinVerifier {
     }
     #endif
 
-    private static func skipOptionalVersion(in tbsReader: inout Asn1DerReader, bytes: [UInt8]) throws {
+    private static func skipOptionalVersion(in tbsReader: inout Asn1DerReader, bytes: [UInt8]) throws -> Int {
         guard tbsReader.hasMore else {
             throw CaliberTransportError.invalidCertificateChain
         }
@@ -393,16 +404,54 @@ public enum CaliberSpkiPinVerifier {
             var verReader = tbsReader.slice(of: verWrapper)
             let verInt = try verReader.expectTag(0x02)
             let verLen = verInt.contentEnd - verInt.contentStart
-            guard verLen == 1, bytes[verInt.contentStart] <= 2, !verReader.hasMore else {
+            // DER forbids encoding the DEFAULT v1(0) explicitly.
+            guard verLen == 1,
+                  bytes[verInt.contentStart] == 1 || bytes[verInt.contentStart] == 2,
+                  !verReader.hasMore
+            else {
+                throw CaliberTransportError.invalidCertificateChain
+            }
+            return Int(bytes[verInt.contentStart])
+        }
+        return 0
+    }
+
+    private static func validateBitString(bytes: [UInt8], tlv: Asn1Tlv) throws {
+        let len = tlv.contentEnd - tlv.contentStart
+        guard len >= 1 else {
+            throw CaliberTransportError.invalidCertificateChain
+        }
+        let unusedBits = bytes[tlv.contentStart]
+        guard unusedBits <= 7 else {
+            throw CaliberTransportError.invalidCertificateChain
+        }
+        if len == 1 {
+            guard unusedBits == 0 else {
+                throw CaliberTransportError.invalidCertificateChain
+            }
+        } else if unusedBits > 0 {
+            let mask: UInt8 = UInt8((1 << Int(unusedBits)) - 1)
+            guard (bytes[tlv.contentEnd - 1] & mask) == 0 else {
                 throw CaliberTransportError.invalidCertificateChain
             }
         }
     }
 
-    private static func validateBitString(bytes: [UInt8], tlv: Asn1Tlv) throws {
+    private static func validateMinimalNonNegativeDerInteger(bytes: [UInt8], tlv: Asn1Tlv) throws {
         let len = tlv.contentEnd - tlv.contentStart
-        guard len >= 1, bytes[tlv.contentStart] <= 7 else {
+        guard len >= 1 else {
             throw CaliberTransportError.invalidCertificateChain
+        }
+        let first = bytes[tlv.contentStart]
+        // Must be non-negative (high bit 0).
+        guard (first & 0x80) == 0 else {
+            throw CaliberTransportError.invalidCertificateChain
+        }
+        // Leading 0x00 is only legal if followed by a byte with high bit 1.
+        if len > 1 && first == 0x00 {
+            guard (bytes[tlv.contentStart + 1] & 0x80) != 0 else {
+                throw CaliberTransportError.invalidCertificateChain
+            }
         }
     }
 
@@ -416,29 +465,25 @@ public enum CaliberSpkiPinVerifier {
         guard bcReader.hasMore else {
             return false
         }
-        var isCa = false
         let first = try bcReader.readTlv()
-        if first.tag == 0x01 {
-            guard (first.contentEnd - first.contentStart) == 1 else {
-                throw CaliberTransportError.invalidCertificateChain
-            }
-            let b = bytes[first.contentStart]
-            guard b == 0x00 || b == 0xFF else {
-                throw CaliberTransportError.invalidCertificateChain
-            }
-            isCa = (b == 0xFF)
-            if bcReader.hasMore {
-                let pathLen = try bcReader.expectTag(0x02)
-                guard (pathLen.contentEnd - pathLen.contentStart) >= 1, !bcReader.hasMore else {
-                    throw CaliberTransportError.invalidCertificateChain
-                }
-            }
-        } else if first.tag == 0x02 {
-            guard (first.contentEnd - first.contentStart) >= 1, !bcReader.hasMore else {
-                throw CaliberTransportError.invalidCertificateChain
-            }
-        } else {
+        guard first.tag == 0x01, (first.contentEnd - first.contentStart) == 1 else {
+            // pathLenConstraint without cA=TRUE violates RFC 5280 §4.2.1.9.
             throw CaliberTransportError.invalidCertificateChain
+        }
+        let b = bytes[first.contentStart]
+        guard b == 0x00 || b == 0xFF else {
+            throw CaliberTransportError.invalidCertificateChain
+        }
+        let isCa = (b == 0xFF)
+        if bcReader.hasMore {
+            guard isCa else {
+                throw CaliberTransportError.invalidCertificateChain
+            }
+            let pathLen = try bcReader.expectTag(0x02)
+            try validateMinimalNonNegativeDerInteger(bytes: bytes, tlv: pathLen)
+            guard !bcReader.hasMore else {
+                throw CaliberTransportError.invalidCertificateChain
+            }
         }
         return isCa
     }
@@ -540,6 +585,82 @@ public enum CaliberSpkiPinVerifier {
     private static func rotateRight(_ value: UInt32, by count: UInt32) -> UInt32 {
         (value >> count) | (value << (32 - count))
     }
+
+    /// Computes RFC 2104 HMAC-SHA256 lowercase hex for locked-build AUTH_HELLO transcripts.
+    public static func hmacSha256Hex(key: Data, message: Data) -> String {
+        #if canImport(CryptoKit)
+        let symKey = SymmetricKey(data: key)
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: symKey)
+        return bytesToLowerHex(Array(mac))
+        #else
+        let blockSize = 64
+        var keyBytes = Array(key)
+        if keyBytes.count > blockSize {
+            keyBytes = sha256PureSwift(keyBytes)
+        }
+        if keyBytes.count < blockSize {
+            keyBytes.append(contentsOf: [UInt8](repeating: 0, count: blockSize - keyBytes.count))
+        }
+        var oKeyPad = [UInt8](repeating: 0, count: blockSize)
+        var iKeyPad = [UInt8](repeating: 0, count: blockSize)
+        for i in 0..<blockSize {
+            oKeyPad[i] = keyBytes[i] ^ 0x5C
+            iKeyPad[i] = keyBytes[i] ^ 0x36
+        }
+        var inner = iKeyPad
+        inner.append(contentsOf: message)
+        let innerHash = sha256PureSwift(inner)
+        var outer = oKeyPad
+        outer.append(contentsOf: innerHash)
+        return bytesToLowerHex(sha256PureSwift(outer))
+        #endif
+    }
+
+    /// Computes locked-build `AUTH_HELLO` transcript HMAC matching `MtlsWebSocketServer`.
+    public static func computeAuthHelloTranscriptHmacHex(
+        installationSaltHex: String,
+        idToken: String?,
+        clientAndroidIdHash: String?,
+        clientDeviceSealHash: String?,
+        timestampMs: Int64,
+        nonceHex: String,
+        serverSpkiHex: String
+    ) -> String? {
+        guard let saltBytes = decodeHexBytes(installationSaltHex), !saltBytes.isEmpty else {
+            return nil
+        }
+        let transcript = "AUTH_HELLO|"
+            + (idToken ?? "") + "|"
+            + (clientAndroidIdHash ?? "") + "|"
+            + (clientDeviceSealHash ?? "") + "|"
+            + "\(timestampMs)|"
+            + nonceHex + "|"
+            + serverSpkiHex.lowercased()
+        return hmacSha256Hex(key: Data(saltBytes), message: Data(transcript.utf8))
+    }
+
+    private static func decodeHexBytes(_ hex: String) -> [UInt8]? {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, (trimmed.utf8.count & 1) == 0 else { return nil }
+        var out = [UInt8]()
+        out.reserveCapacity(trimmed.utf8.count / 2)
+        let bytes = Array(trimmed.utf8)
+        func nibble(_ b: UInt8) -> UInt8? {
+            if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+            if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+            if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+            return nil
+        }
+        var i = 0
+        while i < bytes.count {
+            guard let hi = nibble(bytes[i]), let lo = nibble(bytes[i + 1]) else {
+                return nil
+            }
+            out.append((hi << 4) | lo)
+            i += 2
+        }
+        return out
+    }
 }
 
 #if canImport(Security)
@@ -560,15 +681,38 @@ public enum CaliberKeychainClientIdentityStore {
         guard status == errSecSuccess, let dict = result as? [String: Any] else {
             return nil
         }
-        let requiredAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
-        guard let accessible = dict[kSecAttrAccessible as String] as? String,
-              accessible == requiredAccessible,
-              let rawRef = dict[kSecValueRef as String],
+        guard let rawRef = dict[kSecValueRef as String],
               CFGetTypeID(rawRef as CFTypeRef) == SecIdentityGetTypeID()
         else {
             return nil
         }
-        return (rawRef as! SecIdentity)
+        let identity = (rawRef as! SecIdentity)
+        let requiredAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+        if let accessible = dict[kSecAttrAccessible as String] as? String {
+            return accessible == requiredAccessible ? identity : nil
+        }
+        // Apple Security framework frequently places kSecAttrAccessible on the underlying private key.
+        var privateKey: SecKey?
+        let keyStatus = SecIdentityCopyPrivateKey(identity, &privateKey)
+        guard keyStatus == errSecSuccess, let privKey = privateKey else {
+            return nil
+        }
+        let keyQuery: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecValueRef as String: privKey,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var keyResult: CFTypeRef?
+        let keyQueryStatus = SecItemCopyMatching(keyQuery as CFDictionary, &keyResult)
+        guard keyQueryStatus == errSecSuccess,
+              let keyDict = keyResult as? [String: Any],
+              let keyAccessible = keyDict[kSecAttrAccessible as String] as? String,
+              keyAccessible == requiredAccessible
+        else {
+            return nil
+        }
+        return identity
     }
 }
 #endif
@@ -1138,7 +1282,17 @@ public enum CaliberRfc6455Codec {
         port: Int,
         path: String,
         webSocketKey: String
-    ) -> Data {
+    ) throws -> Data {
+        guard !host.isEmpty,
+              port >= 1,
+              port <= 65_535,
+              !webSocketKey.isEmpty,
+              !containsHttpControlOrWhitespace(host),
+              !containsHttpControlOrWhitespace(path),
+              !containsHttpControlOrWhitespace(webSocketKey)
+        else {
+            throw CaliberTransportError.invalidEndpoint
+        }
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         let hostFormatted: String
         if host.contains(":") && !host.hasPrefix("[") {
@@ -1160,6 +1314,16 @@ public enum CaliberRfc6455Codec {
         return Data(req.utf8)
     }
 
+    private static func containsHttpControlOrWhitespace(_ value: String) -> Bool {
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if v <= 0x20 || (v >= 0x7F && v <= 0x9F) {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func validateUpgradeResponse(
         _ headerData: Data,
         expectedAccept: String
@@ -1175,7 +1339,7 @@ public enum CaliberRfc6455Codec {
             throw CaliberTransportError.handshakeFailed("Empty upgrade response")
         }
         guard statusLine == "HTTP/1.1 101" || statusLine.hasPrefix("HTTP/1.1 101 ") else {
-            throw CaliberTransportError.handshakeFailed("Unexpected HTTP status: \(statusLine)")
+            throw CaliberTransportError.handshakeFailed("Unexpected HTTP upgrade status")
         }
 
         var upgradeValue: String?
@@ -1286,6 +1450,10 @@ public enum CaliberRfc6455Codec {
         let fin = (b0 & 0x80) != 0
         let opcode = b0 & 0x0F
         let masked = (b1 & 0x80) != 0
+        // RFC 6455 §5.1: server-to-client frames MUST NOT be masked.
+        guard !masked else {
+            throw CaliberTransportError.protocolError("Masked server WebSocket frame rejected")
+        }
         let len7 = Int(b1 & 0x7F)
         let isControl = (opcode & 0x08) != 0
 
@@ -1302,6 +1470,9 @@ public enum CaliberRfc6455Codec {
             let hi = Int(buffer[start + cursor])
             let lo = Int(buffer[start + cursor + 1])
             payloadLen = (hi << 8) | lo
+            guard payloadLen >= 126 else {
+                throw CaliberTransportError.protocolError("Non-minimal 16-bit WebSocket length")
+            }
             cursor += 2
         } else {
             guard count >= cursor + 8 else { return nil }
@@ -1312,6 +1483,9 @@ public enum CaliberRfc6455Codec {
             var len64: UInt64 = 0
             for i in 0..<8 {
                 len64 = (len64 << 8) | UInt64(buffer[start + cursor + i])
+            }
+            guard len64 >= 65_536 else {
+                throw CaliberTransportError.protocolError("Non-minimal 64-bit WebSocket length")
             }
             guard len64 <= UInt64(maxPayloadBytes) else {
                 throw CaliberTransportError.frameTooLarge
@@ -1327,27 +1501,13 @@ public enum CaliberRfc6455Codec {
             throw CaliberTransportError.protocolError("Control frame payload exceeds 125 bytes")
         }
 
-        let maskLen = masked ? 4 : 0
-        guard payloadLen <= count - cursor - maskLen else {
+        guard payloadLen <= count - cursor else {
             return nil
-        }
-
-        var mask: [UInt8] = [0, 0, 0, 0]
-        if masked {
-            mask[0] = buffer[start + cursor]
-            mask[1] = buffer[start + cursor + 1]
-            mask[2] = buffer[start + cursor + 2]
-            mask[3] = buffer[start + cursor + 3]
-            cursor += 4
         }
 
         var payloadBytes = [UInt8]()
         payloadBytes.reserveCapacity(payloadLen)
-        if masked {
-            for i in 0..<payloadLen {
-                payloadBytes.append(buffer[start + cursor + i] ^ mask[i & 3])
-            }
-        } else if payloadLen > 0 {
+        if payloadLen > 0 {
             let sliceStart = start + cursor
             let sliceEnd = sliceStart + payloadLen
             payloadBytes.append(contentsOf: buffer[sliceStart..<sliceEnd])
@@ -1540,7 +1700,13 @@ public struct CaliberTransportTarget: Sendable, Equatable {
                     port = 443
                 }
                 let rawPath = components.path
-                let wsPath = rawPath.isEmpty ? CaliberRfc6455Codec.defaultWsPath : rawPath
+                let encodedPath = components.percentEncodedPath
+                guard !containsControlOrWhitespace(rawPath),
+                      !containsControlOrWhitespace(encodedPath)
+                else {
+                    continue
+                }
+                let wsPath = encodedPath.isEmpty ? CaliberRfc6455Codec.defaultWsPath : encodedPath
                 targets.append(
                     CaliberTransportTarget(
                         path: .internetWssE2ee,
@@ -1670,7 +1836,7 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
 
         let wsKey = CaliberRfc6455Codec.generateWebSocketKey()
         let expectedAccept = CaliberRfc6455Codec.expectedAcceptHeader(for: wsKey)
-        let upgradeBytes = CaliberRfc6455Codec.buildUpgradeRequest(
+        let upgradeBytes = try CaliberRfc6455Codec.buildUpgradeRequest(
             host: cleanHost,
             port: target.port,
             path: target.wsPath,
@@ -1797,13 +1963,18 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
             await close()
             return nil
         case CaliberRfc6455Codec.opcodeText, CaliberRfc6455Codec.opcodeBinary:
+            lock.lock()
+            if fragmentedOpcode != nil {
+                lock.unlock()
+                throw CaliberTransportError.protocolError("New data frame started before FIN")
+            }
             if frame.fin {
+                lock.unlock()
                 guard let text = String(data: frame.payload, encoding: .utf8) else {
                     throw CaliberTransportError.protocolError("Invalid UTF-8 in WebSocket frame")
                 }
                 return text
             }
-            lock.lock()
             fragmentedOpcode = frame.opcode
             fragmentedPayload = frame.payload
             lock.unlock()
@@ -1881,7 +2052,7 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
                     } else if case .tls = err {
                         cont.resume(throwing: CaliberTransportError.tlsVersionDowngrade)
                     } else {
-                        cont.resume(throwing: CaliberTransportError.handshakeFailed(err.localizedDescription))
+                        cont.resume(throwing: CaliberTransportError.handshakeFailed("Connection failed"))
                     }
                 case .cancelled:
                     guard once.tryAcquire() else { return }
@@ -1903,8 +2074,8 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
     private func sendRaw(_ data: Data, on conn: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             conn.send(content: data, completion: .contentProcessed { error in
-                if let error {
-                    cont.resume(throwing: CaliberTransportError.handshakeFailed(error.localizedDescription))
+                if error != nil {
+                    cont.resume(throwing: CaliberTransportError.handshakeFailed("Socket write failed"))
                 } else {
                     cont.resume()
                 }
@@ -1915,8 +2086,8 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
     private func receiveRaw(on conn: NWConnection) async throws -> Data? {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
             conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
-                if let error {
-                    cont.resume(throwing: CaliberTransportError.handshakeFailed(error.localizedDescription))
+                if error != nil {
+                    cont.resume(throwing: CaliberTransportError.handshakeFailed("Socket read failed"))
                 } else if let data, !data.isEmpty {
                     cont.resume(returning: data)
                 } else {
@@ -2019,7 +2190,9 @@ public actor CaliberLiveTransportClient {
         profile: CaliberPersistedHostProfile,
         preference: CaliberEndpointPreference? = nil,
         authIdToken: String? = nil,
-        deviceSeal: String? = nil
+        deviceSeal: String? = nil,
+        clientDeviceSealHash: String? = nil,
+        installationSaltHex: String? = nil
     ) async throws {
         await disconnect()
         generation &+= 1
@@ -2039,18 +2212,43 @@ public actor CaliberLiveTransportClient {
 
         var lastError: CaliberTransportError?
         for target in targets {
+            guard currentGen == generation else {
+                throw CaliberTransportError.connectionClosed
+            }
             let channel = channelFactory()
             do {
                 try await channel.connect(target: target)
+                guard currentGen == generation else {
+                    await channel.close()
+                    throw CaliberTransportError.connectionClosed
+                }
                 let nonce = randomHex16Bytes()
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                let transcriptHmac: String?
+                if let saltHex = installationSaltHex, !saltHex.isEmpty {
+                    transcriptHmac = CaliberSpkiPinVerifier.computeAuthHelloTranscriptHmacHex(
+                        installationSaltHex: saltHex,
+                        idToken: authIdToken,
+                        clientAndroidIdHash: nil,
+                        clientDeviceSealHash: clientDeviceSealHash,
+                        timestampMs: nowMs,
+                        nonceHex: nonce,
+                        serverSpkiHex: target.currentSpkiSha256Hex
+                    )
+                } else {
+                    transcriptHmac = nil
+                }
                 let hello = CaliberWsEnvelope.authHello(
                     requestId: nextRequestId(prefix: "auth"),
                     idToken: authIdToken,
                     deviceSeal: deviceSeal,
-                    nonceHex: nonce
+                    clientDeviceSealHash: clientDeviceSealHash,
+                    timestampMs: nowMs,
+                    nonceHex: nonce,
+                    transcriptHmacHex: transcriptHmac
                 )
                 try await channel.send(text: CaliberWsEnvelopeCodec.encode(hello))
-                let authOk = try await awaitAuthResponse(on: channel)
+                let authOk = try await awaitAuthResponse(on: channel, expectedGeneration: currentGen)
 
                 guard currentGen == generation else {
                     await channel.close()
@@ -2099,7 +2297,7 @@ public actor CaliberLiveTransportClient {
                 guard currentGen == generation else {
                     throw CaliberTransportError.connectionClosed
                 }
-                let wrapped = CaliberTransportError.handshakeFailed(error.localizedDescription)
+                let wrapped = CaliberTransportError.handshakeFailed("Handshake failed")
                 lastError = wrapped
                 _ = reconnectMachine.recordFailure(errorCode: wrapped.redactedErrorCode)
                 _ = reconnectMachine.advanceFailoverPath(errorCode: wrapped.redactedErrorCode)
@@ -2238,9 +2436,18 @@ public actor CaliberLiveTransportClient {
         try await channel.send(text: encoded)
     }
 
-    private func awaitAuthResponse(on channel: CaliberWebSocketChannel) async throws -> CaliberWsEnvelope {
+    private func awaitAuthResponse(
+        on channel: CaliberWebSocketChannel,
+        expectedGeneration: UInt64
+    ) async throws -> CaliberWsEnvelope {
         while true {
+            guard expectedGeneration == generation else {
+                throw CaliberTransportError.connectionClosed
+            }
             guard let text = try await channel.receive() else {
+                throw CaliberTransportError.connectionClosed
+            }
+            guard expectedGeneration == generation else {
                 throw CaliberTransportError.connectionClosed
             }
             let env = try CaliberWsEnvelopeCodec.decode(text)
