@@ -79,7 +79,11 @@ public class OcrReviewDigestFrameExporterTest {
             {"custom-dpop-sk-slash", "Authorization: DPoP " + sk + "/" + tail, "Authorization: DPoP [REDACTED_SECRET]"},
             {"raw-jwt-slash", "Authorization: " + jwt + "/" + tail, "Authorization: [REDACTED_SECRET]"},
             {"raw-plainsecret", "Authorization: plainsecret123", "Authorization: [REDACTED_SECRET]"},
-            {"bearer-esc-json", "{\\\"Authorization\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"}
+            {"bearer-esc-json", "{\\\"Authorization\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"Authorization\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"} ,
+            {"r2-curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"r2-json-header-set-cookie", "{\"header\": \"Set-Cookie: sid=abc12345; HttpOnly\", \"status\": 200}", "{\"header\": \"Set-Cookie: [REDACTED_SECRET]\", \"status\": 200}"},
+            {"r2-curl-dquote-auth-esc", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + "\"", "curl -H \"Authorization: Bearer [REDACTED_SECRET]\""},
+            {"r2-nested-single-bearer", "{\"a\":\"'Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED_SECRET]\",\"b\":\"safe\"}"}
         };
         for (String[] v : vectors) {
             String out = OcrReviewDigestFrameExporter.scrubSecrets(v[1]);

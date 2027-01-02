@@ -564,13 +564,18 @@ public final class LinearSecretScrubber {
             String jwtTag,
             boolean redactAllLength8BareBearerTokens) {
         if (s.regionMatches(true, start, "x-api-key", 0, 9)) {
-            int p = skipOptionalQuote(s, start + 9, n);
-            p = skipHorizontalWs(s, p, n);
+            int afterKey = skipOptionalQuote(s, start + 9, n);
+            int p = skipHorizontalWs(s, afterKey, n);
             if (p < n && s.charAt(p) == ':') {
                 p = skipHorizontalWs(s, p + 1, n);
-                int quoteMode = detectQuoteMode(s, p, n);
-                int valStart = p + quoteAdvance(quoteMode);
+                int explicitQuote = detectQuoteMode(s, p, n);
+                boolean inferredOuter = (afterKey == start + 9 && explicitQuote == 0);
+                int quoteMode = inferredOuter ? detectPrecedingQuoteMode(s, start) : explicitQuote;
+                int valStart = p + quoteAdvance(explicitQuote);
                 int valEnd = scanAuthValue(s, valStart, n, quoteMode);
+                if (inferredOuter && quoteMode != 0 && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
+                    valEnd = scanAuthValue(s, valStart, n, 0);
+                }
                 if (valEnd > valStart) {
                     out.appendFrom(s, srcMap, start, valStart);
                     out.appendTag(headerTag);
@@ -590,13 +595,15 @@ public final class LinearSecretScrubber {
             return matchCookieHeader(s, srcMap, start, 6, n, out, headerTag, keyTag, jwtTag);
         }
         if (s.regionMatches(true, start, "authorization", 0, 13)) {
-            int p = skipOptionalQuote(s, start + 13, n);
-            p = skipHorizontalWs(s, p, n);
+            int afterKey = skipOptionalQuote(s, start + 13, n);
+            int p = skipHorizontalWs(s, afterKey, n);
             if (p < n && s.charAt(p) == ':') {
                 p = skipHorizontalWs(s, p + 1, n);
-                int outerQuote = detectQuoteMode(s, p, n);
-                int valOrigin = p + quoteAdvance(outerQuote);
-                if (outerQuote == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
+                int explicitQuote = detectQuoteMode(s, p, n);
+                boolean inferredOuter = (afterKey == start + 13 && explicitQuote == 0);
+                int outerQuote = inferredOuter ? detectPrecedingQuoteMode(s, start) : explicitQuote;
+                int valOrigin = p + quoteAdvance(explicitQuote);
+                if (explicitQuote == 0 && startsWithHeaderKeywordColon(s, valOrigin, n)) {
                     out.appendFrom(s, srcMap, start, valOrigin);
                     return valOrigin;
                 }
@@ -614,6 +621,14 @@ public final class LinearSecretScrubber {
                         int valEnd = scanAuthCredentialValue(
                                 s, valStart, n, quoteMode, isDigest, isMultiParamCapable,
                                 headerTag, keyTag, jwtTag);
+                        if (inferredOuter && outerQuote != 0
+                                && !hasMatchingClosingQuote(s, valEnd, n, outerQuote)) {
+                            int innerQuote = detectQuoteMode(s, afterWs, n);
+                            valStart = afterWs + quoteAdvance(innerQuote);
+                            valEnd = scanAuthCredentialValue(
+                                    s, valStart, n, innerQuote, isDigest, isMultiParamCapable,
+                                    headerTag, keyTag, jwtTag);
+                        }
                         if (valEnd > valStart) {
                             out.appendFrom(s, srcMap, start, valStart);
                             out.appendTag(headerTag);
@@ -640,6 +655,14 @@ public final class LinearSecretScrubber {
                         int credEnd = scanAuthCredentialValue(
                                 s, credStart, n, credQuote, false, true,
                                 headerTag, keyTag, jwtTag);
+                        if (inferredOuter && outerQuote != 0
+                                && !hasMatchingClosingQuote(s, credEnd, n, outerQuote)) {
+                            int innerCredQuote = detectQuoteMode(s, afterFirstWs, n);
+                            credStart = afterFirstWs + quoteAdvance(innerCredQuote);
+                            credEnd = scanAuthCredentialValue(
+                                    s, credStart, n, innerCredQuote, false, true,
+                                    headerTag, keyTag, jwtTag);
+                        }
                         if (credEnd > credStart) {
                             out.appendFrom(s, srcMap, start, credStart);
                             out.appendTag(headerTag);
@@ -648,9 +671,15 @@ public final class LinearSecretScrubber {
                         out.appendFrom(s, srcMap, start, credStart);
                         return credStart;
                     }
-                    out.appendFrom(s, srcMap, start, valOrigin);
-                    out.appendTag(headerTag);
-                    return firstTokEnd;
+                    if (inferredOuter && outerQuote != 0
+                            && !hasMatchingClosingQuote(s, firstTokEnd, n, outerQuote)) {
+                        firstTokEnd = scanAuthValue(s, valOrigin, n, 0);
+                    }
+                    if (firstTokEnd > valOrigin) {
+                        out.appendFrom(s, srcMap, start, valOrigin);
+                        out.appendTag(headerTag);
+                        return firstTokEnd;
+                    }
                 }
                 out.appendFrom(s, srcMap, start, valOrigin);
                 return valOrigin;
@@ -666,6 +695,11 @@ public final class LinearSecretScrubber {
                 int quoteMode = (outerQuote != 0) ? outerQuote : detectQuoteMode(s, afterWs, n);
                 int valStart = (outerQuote != 0) ? afterWs : (afterWs + quoteAdvance(quoteMode));
                 int valEnd = scanAuthValue(s, valStart, n, quoteMode);
+                if (outerQuote != 0 && !hasMatchingClosingQuote(s, valEnd, n, outerQuote)) {
+                    int innerQuote = detectQuoteMode(s, afterWs, n);
+                    valStart = afterWs + quoteAdvance(innerQuote);
+                    valEnd = scanAuthValue(s, valStart, n, innerQuote);
+                }
                 if (looksLikeBearerToken(s, valStart, valEnd, redactAllLength8BareBearerTokens)) {
                     out.appendFrom(s, srcMap, start, valStart);
                     out.appendTag(headerTag);
@@ -788,13 +822,18 @@ public final class LinearSecretScrubber {
             String headerTag,
             String keyTag,
             String jwtTag) {
-        int p = skipOptionalQuote(s, start + nameLen, n);
-        p = skipHorizontalWs(s, p, n);
+        int afterKey = skipOptionalQuote(s, start + nameLen, n);
+        int p = skipHorizontalWs(s, afterKey, n);
         if (p < n && s.charAt(p) == ':') {
             p = skipHorizontalWs(s, p + 1, n);
-            int quoteMode = detectQuoteMode(s, p, n);
-            int valStart = p + quoteAdvance(quoteMode);
+            int explicitQuote = detectQuoteMode(s, p, n);
+            boolean inferredOuter = (afterKey == start + nameLen && explicitQuote == 0);
+            int quoteMode = inferredOuter ? detectPrecedingQuoteMode(s, start) : explicitQuote;
+            int valStart = p + quoteAdvance(explicitQuote);
             int valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, quoteMode, headerTag, keyTag, jwtTag);
+            if (inferredOuter && quoteMode != 0 && !hasMatchingClosingQuote(s, valEnd, n, quoteMode)) {
+                valEnd = scanLineOrQuotedHeaderValue(s, valStart, n, 0, headerTag, keyTag, jwtTag);
+            }
             if (valEnd > valStart) {
                 out.appendFrom(s, srcMap, start, valStart);
                 out.appendTag(headerTag);
@@ -841,13 +880,44 @@ public final class LinearSecretScrubber {
             bs++;
             k--;
         }
-        if ((bs & 1) == 0) {
+        if (bs >= 2 && (bs & 1) == 0) {
+            return 0;
+        }
+        if (k >= 0) {
+            char b = s.charAt(k);
+            if (b == '"' || b == '\'') {
+                return 0;
+            }
+            boolean isEscapedWs = (b == 'n' || b == 'r' || b == 't') && hasOddPrecedingBackslashes(s, k);
+            if (!isEscapedWs
+                    && (isAsciiAlpha(b) || (b >= '0' && b <= '9')
+                            || b == '_' || b == ')' || b == ']' || b == '}')) {
+                return 0;
+            }
+        }
+        if (bs == 0) {
             return (prev == '"') ? 1 : 2;
         }
         if ((bs & 3) == 1) {
             return (prev == '"') ? 3 : 4;
         }
         return 0;
+    }
+
+    private static boolean hasMatchingClosingQuote(String s, int valEnd, int n, int quoteMode) {
+        if (quoteMode == 1) {
+            return valEnd < n && s.charAt(valEnd) == '"';
+        }
+        if (quoteMode == 2) {
+            return valEnd < n && s.charAt(valEnd) == '\'';
+        }
+        if (quoteMode == 3) {
+            return valEnd + 1 < n && s.charAt(valEnd) == '\\' && s.charAt(valEnd + 1) == '"';
+        }
+        if (quoteMode == 4) {
+            return valEnd + 1 < n && s.charAt(valEnd) == '\\' && s.charAt(valEnd + 1) == '\'';
+        }
+        return false;
     }
 
     /** 0 = unquoted, 1 = ", 2 = ', 3 = \", 4 = \'. */

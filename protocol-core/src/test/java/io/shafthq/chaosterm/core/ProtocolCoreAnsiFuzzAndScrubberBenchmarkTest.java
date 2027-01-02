@@ -394,7 +394,29 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
             {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [KEY] ok"},
             // R1 P2-1: distinct keyTag vs headerTag with PEM inside Cookie / Digest (zero ]] doubling)
             {"cookie-pem-distinct-tags", "Cookie: -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Cookie: [KEY]"},
-            {"digest-pem-distinct-tags", "Authorization: Digest -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Authorization: Digest [KEY]"}
+            {"digest-pem-distinct-tags", "Authorization: Digest -----BEGIN " + "PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----", "Authorization: Digest [KEY]"},
+            // R2 P1-1: hardened detectPrecedingQuoteMode + closing-quote fallback (nested/closing/unclosed quotes)
+            {"r2-nested-single-in-json-bearer", "{\"a\":\"'Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [KEY]\",\"b\":\"safe\"}"},
+            {"r2-nested-esc-dquote-in-json-bearer", "{\"a\":\"\\\"Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"\\\"Bearer [KEY]\",\"b\":\"safe\"}"},
+            {"r2-nested-single-tunnel-token", "{\"TUNNEL_TOKEN\": \"'Bearer " + sk + "\", \"b\": \"safe\"}", "{\"TUNNEL_TOKEN\": \"'Bearer [KEY]\", \"b\": \"safe\"}"},
+            {"r2-closing-dquote-before-bearer-comma", "\"foo\"Bearer " + sk + ",\"bar\":1", "\"foo\"Bearer [KEY],\"bar\":1"},
+            {"r2-closing-dquote-before-bearer-paren", "log(\"foo\"Bearer " + sk + ")", "log(\"foo\"Bearer [KEY])"},
+            {"r2-unclosed-single-bearer-comma", "'Bearer " + sk + ", \"b\":\"safe\"", "'Bearer [KEY], \"b\":\"safe\""},
+            {"r2-unclosed-single-bearer-nospace", "'Bearer " + sk + ",\"b\":\"safe\"", "'Bearer [KEY],\"b\":\"safe\""},
+            {"r2-escaped-bs-closing-before-bearer", "foo\\\\\"Bearer " + sk + ",\"bar\":1", "foo\\\\\"Bearer [KEY],\"bar\":1"},
+            // R2 P1-2: quoted headers (Cookie/Set-Cookie/Authorization/X-API-Key/Digest) preserve trailing args/JSON and redact escaped-quote tails
+            {"r2-curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [KEY]\" https://api.example.com/v1"},
+            {"r2-curl-squote-cookie", "curl -H 'Cookie: sid=abc12345' -X POST https://api.example.com/v1", "curl -H 'Cookie: [KEY]' -X POST https://api.example.com/v1"},
+            {"r2-json-header-cookie", "{\"header\": \"Cookie: sid=abc12345\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [KEY]\", \"next\": \"safe\"}"},
+            {"r2-json-header-set-cookie", "{\"header\": \"Set-Cookie: sid=abc12345; HttpOnly\", \"status\": 200}", "{\"header\": \"Set-Cookie: [KEY]\", \"status\": 200}"},
+            {"r2-esc-json-header-cookie", "{\\\"header\\\": \\\"Cookie: sid=abc12345\\\", \\\"next\\\": \\\"safe\\\"}", "{\\\"header\\\": \\\"Cookie: [KEY]\\\", \\\"next\\\": \\\"safe\\\"}"},
+            {"r2-lit-esc-nl-dquote-cookie", "log\\n\"Cookie: sid=abc12345\" end", "log\\n\"Cookie: [KEY]\" end"},
+            {"r2-curl-dquote-auth-esc-tail", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + "\" https://api.example.com/v1", "curl -H \"Authorization: Bearer [KEY]\" https://api.example.com/v1"},
+            {"r2-curl-squote-auth-esc-tail", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + "' https://api.example.com/v1", "curl -H 'Authorization: Bearer [KEY]' https://api.example.com/v1"},
+            {"r2-json-header-auth-esc-tail", "{\"header\": \"Authorization: Bearer " + sk + "\\\"" + tail + "\", \"ok\": true}", "{\"header\": \"Authorization: Bearer [KEY]\", \"ok\": true}"},
+            {"r2-curl-dquote-xapikey-esc-tail", "curl -H \"X-API-Key: " + sk + "\\\"" + tail + "\" https://api.example.com/v1", "curl -H \"X-API-Key: [KEY]\" https://api.example.com/v1"},
+            {"r2-curl-dquote-digest-esc-quotes", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [KEY]\" https://api.example.com/v1"},
+            {"r2-curl-squote-dpop-esc-tail", "curl -H 'Authorization: DPoP " + sk + "\\'" + tail + "' https://api.example.com/v1", "curl -H 'Authorization: DPoP [KEY]' https://api.example.com/v1"}
         };
         for (String[] c : rawAuthCases) {
             String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
@@ -404,11 +426,11 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
                     .isEqualTo(out);
         }
 
-        // Verify exact O(n) sourceIndexAt mapping across reordered passes (auth header + standalone JWT + standalone key)
-        String mixed = "Authorization: Bearer " + sk + "/" + tail + " | " + jwt + " | " + sk + " END";
+        // Verify exact O(n) sourceIndexAt mapping across reordered passes (auth header + standalone JWT + standalone key + quoted cookie)
+        String mixed = "Authorization: Bearer " + sk + "/" + tail + " | " + jwt + " | " + sk + " | curl -H \"Cookie: sid=abc12345\" END";
         LinearSecretScrubber.TrackedScrubResult tracked =
                 LinearSecretScrubber.scrubSecretsWithTagsTracked(mixed, "[JWT]", "[TOK]", "[KEY]");
-        Assertions.assertThat(tracked.text()).isEqualTo("Authorization: Bearer [KEY] | [JWT] | [TOK] END");
+        Assertions.assertThat(tracked.text()).isEqualTo("Authorization: Bearer [KEY] | [JWT] | [TOK] | curl -H \"Cookie: [KEY]\" END");
         int endPos = tracked.text().indexOf("END");
         int origEndPos = mixed.indexOf("END");
         for (int k = 0; k < 3; k++) {

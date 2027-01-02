@@ -207,7 +207,23 @@ public final class TerminalSessionHybridRagRecallTest {
             {"raw-auth-short-ghp-slash-ok", "Authorization: ghp_" + "abcd/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
             {"raw-auth-short-akia-slash-ok", "Authorization: AK" + "IA1234/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
             {"raw-auth-compound-slash-ok", "Authorization: abc12345/" + tail444 + " ok", "Authorization: [REDACTED] ok"},
-            {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail444 + " ok", "Authorization: [REDACTED] ok"}
+            {"raw-auth-compound-plus-ok", "Authorization: abc12345+" + tail444 + " ok", "Authorization: [REDACTED] ok"},
+            // R2 P1-1 & P1-2 regressions
+            {"r2-nested-single-bearer", "{\"a\":\"'Bearer " + sk444 + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED]\",\"b\":\"safe\"}"},
+            {"r2-nested-esc-dquote-bearer", "{\"a\":\"\\\"Bearer " + sk444 + "\",\"b\":\"safe\"}", "{\"a\":\"\\\"Bearer [REDACTED]\",\"b\":\"safe\"}"},
+            {"r2-nested-single-tunnel-token", "{\"TUNNEL_TOKEN\": \"'Bearer " + sk444 + "\", \"b\": \"safe\"}", "{\"TUNNEL_TOKEN=[REDACTED], \"b\": \"safe\"}"},
+            {"r2-closing-dquote-bearer-comma", "\"foo\"Bearer " + sk444 + ",\"bar\":1", "\"foo\"Bearer [REDACTED],\"bar\":1"},
+            {"r2-closing-dquote-bearer-paren", "log(\"foo\"Bearer " + sk444 + ")", "log(\"foo\"Bearer [REDACTED])"},
+            {"r2-unclosed-single-bearer", "'Bearer " + sk444 + ", \"b\":\"safe\"", "'Bearer [REDACTED], \"b\":\"safe\""},
+            {"r2-curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1"},
+            {"r2-curl-squote-cookie", "curl -H 'Cookie: sid=abc12345' -X POST https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' -X POST https://api.example.com/v1"},
+            {"r2-json-header-cookie", "{\"header\": \"Cookie: sid=abc12345\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [REDACTED]\", \"next\": \"safe\"}"},
+            {"r2-json-header-set-cookie", "{\"header\": \"Set-Cookie: sid=abc12345; HttpOnly\", \"status\": 200}", "{\"header\": \"Set-Cookie: [REDACTED]\", \"status\": 200}"},
+            {"r2-esc-json-header-cookie", "{\\\"header\\\": \\\"Cookie: sid=abc12345\\\", \\\"next\\\": \\\"safe\\\"}", "{\\\"header\\\": \\\"Cookie: [REDACTED]\\\", \\\"next\\\": \\\"safe\\\"}"},
+            {"r2-curl-dquote-auth-esc", "curl -H \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + "\"", "curl -H \"Authorization: Bearer [REDACTED]\""},
+            {"r2-curl-squote-auth-esc", "curl -H 'Authorization: Bearer " + sk444 + "\\'" + tail444 + "'", "curl -H 'Authorization: Bearer [REDACTED]'"},
+            {"r2-json-header-auth-esc", "{\"header\": \"Authorization: Bearer " + sk444 + "\\\"" + tail444 + "\"}", "{\"header\": \"Authorization: Bearer [REDACTED]\"}"},
+            {"r2-curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED]\" https://api.example.com/v1"}
         };
         for (String[] c : issue447Vectors) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);

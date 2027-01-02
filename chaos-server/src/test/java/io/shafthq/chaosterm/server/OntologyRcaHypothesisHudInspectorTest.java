@@ -166,7 +166,21 @@ public class OntologyRcaHypothesisHudInspectorTest {
             {"esc-json-bare-bearer-esc-quote", "{\\\"msg\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}", "{\\\"msg\\\": \\\"Bearer [REDACTED]\\\"}" , "{\\\"msg\\\": \\\"Bearer [REDACTED_SECRET]\\\"}"} ,
             {"single-quoted-bare-bearer-esc", "curl -H 'Bearer " + sk + "\\'" + tail + "'", "curl -H 'Bearer [REDACTED]'", "curl -H 'Bearer [REDACTED_SECRET]'"},
             {"raw-compound-slash-ok", "Authorization: abc12345/" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"},
-            {"raw-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"}
+            {"raw-compound-plus-ok", "Authorization: abc12345+" + tail + " ok", "Authorization: [REDACTED] ok", "Authorization: [REDACTED_SECRET] ok"},
+            // R2 P1-1 & P1-2 regressions across both HUD and OCR scrubbers
+            {"r2-nested-single-bearer", "{\"a\":\"'Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED]\",\"b\":\"safe\"}", "{\"a\":\"'Bearer [REDACTED_SECRET]\",\"b\":\"safe\"}"},
+            {"r2-nested-esc-dquote-bearer", "{\"a\":\"\\\"Bearer " + sk + "\",\"b\":\"safe\"}", "{\"a\":\"\\\"Bearer [REDACTED]\",\"b\":\"safe\"}", "{\"a\":\"\\\"Bearer [REDACTED_SECRET]\",\"b\":\"safe\"}"},
+            {"r2-closing-dquote-bearer", "\"foo\"Bearer " + sk + ",\"bar\":1", "\"foo\"Bearer [REDACTED],\"bar\":1", "\"foo\"Bearer [REDACTED_SECRET],\"bar\":1"},
+            {"r2-unclosed-single-bearer", "'Bearer " + sk + ", \"b\":\"safe\"", "'Bearer [REDACTED], \"b\":\"safe\"", "'Bearer [REDACTED_SECRET], \"b\":\"safe\""},
+            {"r2-curl-dquote-cookie", "curl -H \"Cookie: sid=abc12345\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED]\" https://api.example.com/v1", "curl -H \"Cookie: [REDACTED_SECRET]\" https://api.example.com/v1"},
+            {"r2-curl-squote-cookie", "curl -H 'Cookie: sid=abc12345' -X POST https://api.example.com/v1", "curl -H 'Cookie: [REDACTED]' -X POST https://api.example.com/v1", "curl -H 'Cookie: [REDACTED_SECRET]' -X POST https://api.example.com/v1"},
+            {"r2-json-header-cookie", "{\"header\": \"Cookie: sid=abc12345\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [REDACTED]\", \"next\": \"safe\"}", "{\"header\": \"Cookie: [REDACTED_SECRET]\", \"next\": \"safe\"}"},
+            {"r2-json-header-set-cookie", "{\"header\": \"Set-Cookie: sid=abc12345; HttpOnly\", \"status\": 200}", "{\"header\": \"Set-Cookie: [REDACTED]\", \"status\": 200}", "{\"header\": \"Set-Cookie: [REDACTED_SECRET]\", \"status\": 200}"},
+            {"r2-esc-json-header-cookie", "{\\\"header\\\": \\\"Cookie: sid=abc12345\\\", \\\"next\\\": \\\"safe\\\"}", "{\\\"header\\\": \\\"Cookie: [REDACTED]\\\", \\\"next\\\": \\\"safe\\\"}", "{\\\"header\\\": \\\"Cookie: [REDACTED_SECRET]\\\", \\\"next\\\": \\\"safe\\\"}"},
+            {"r2-curl-dquote-auth-esc", "curl -H \"Authorization: Bearer " + sk + "\\\"" + tail + "\"", "curl -H \"Authorization: Bearer [REDACTED]\"", "curl -H \"Authorization: Bearer [REDACTED_SECRET]\""},
+            {"r2-curl-squote-auth-esc", "curl -H 'Authorization: Bearer " + sk + "\\'" + tail + "'", "curl -H 'Authorization: Bearer [REDACTED]'", "curl -H 'Authorization: Bearer [REDACTED_SECRET]'"},
+            {"r2-json-header-auth-esc", "{\"header\": \"Authorization: Bearer " + sk + "\\\"" + tail + "\"}", "{\"header\": \"Authorization: Bearer [REDACTED]\"}", "{\"header\": \"Authorization: Bearer [REDACTED_SECRET]\"}"},
+            {"r2-curl-dquote-digest-esc", "curl -H \"Authorization: Digest username=\\\"alice\\\", response=\\\"deadbeef\\\"\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED]\" https://api.example.com/v1", "curl -H \"Authorization: Digest [REDACTED_SECRET]\" https://api.example.com/v1"}
         };
         for (String[] v : issue446Vectors) {
             String hudOut = OntologyRcaHypothesisHudInspector.scrubSecrets(v[1]);
