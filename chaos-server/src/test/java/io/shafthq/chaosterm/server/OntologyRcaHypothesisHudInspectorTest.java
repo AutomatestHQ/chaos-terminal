@@ -133,6 +133,19 @@ public class OntologyRcaHypothesisHudInspectorTest {
                     .as(v[0] + " idempotent")
                     .isEqualTo(out);
         }
+        // R1 P2 regressions: escaped quotes inside single-quoted and escaped-JSON Authorization values
+        String escJsonInnerQuote = "{\\\"Authorization\\\": \\\"Bearer " + sk + "\\\\\\\"" + tail + "\\\"}";
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(escJsonInnerQuote))
+                .isEqualTo("{\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"}")
+                .doesNotContain(tail);
+        String singleQuotedEsc = "Authorization: 'Bearer " + sk + "\\'" + tail + "'";
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(singleQuotedEsc))
+                .isEqualTo("Authorization: 'Bearer [REDACTED]'")
+                .doesNotContain(tail);
+        String escJsonTailBs = "{\\\"Authorization\\\": \\\"Bearer " + sk + "\\\\\\\\\\\",\\\"ok\\\":true}";
+        Assertions.assertThat(OntologyRcaHypothesisHudInspector.scrubSecrets(escJsonTailBs))
+                .isEqualTo("{\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\",\\\"ok\\\":true}")
+                .doesNotContain("99887766");
 
         // 100k O(n) latency gate (< 0.1s)
         String big = "a".repeat(49_950) + " Authorization: Bearer " + sk + "/" + tail + " " + "b".repeat(49_950);

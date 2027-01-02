@@ -364,6 +364,19 @@ public final class ProtocolCoreAnsiFuzzAndScrubberBenchmarkTest {
                     .isEqualTo(out);
         }
 
+        // R1 regression: raw prefixed-key / JWT Authorization header (len <= 24) must not be misclassified as custom scheme
+        String[][] rawAuthCases = {
+            {"raw-auth-sk-slash-ok", "Authorization: " + sk + "/" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-sk-slash-kv", "Authorization: " + sk + "/" + tail + " status=200 user=alice", "Authorization: [KEY] status=200 user=alice"},
+            {"raw-auth-sk-ok", "Authorization: " + sk + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-ghp-plus-ok", "Authorization: ghp_" + "12345678+" + tail + " ok", "Authorization: [KEY] ok"},
+            {"raw-auth-unsigned-jwt-ok", "Authorization: eyJ" + "12345678.abcdefgh. ok", "Authorization: [KEY] ok"}
+        };
+        for (String[] c : rawAuthCases) {
+            String out = LinearSecretScrubber.scrubSecretsWithTags(c[1], "[JWT]", "[TOK]", "[KEY]");
+            Assertions.assertThat(out).as(c[0]).isEqualTo(c[2]).doesNotContain(tail);
+        }
+
         // Verify exact O(n) sourceIndexAt mapping across reordered passes (auth header + standalone JWT + standalone key)
         String mixed = "Authorization: Bearer " + sk + "/" + tail + " | " + jwt + " | " + sk + " END";
         LinearSecretScrubber.TrackedScrubResult tracked =

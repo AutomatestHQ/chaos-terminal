@@ -655,6 +655,21 @@ public final class LinearSecretScrubber {
         if (len < 1 || len > 24 || !isAsciiAlphaNum(s.charAt(start))) {
             return false;
         }
+        for (String prefix : KEY_PREFIXES) {
+            int pLen = prefix.length();
+            if (len >= pLen + 8 && s.startsWith(prefix, start)) {
+                int j = start + pLen;
+                while (j < end && isKeyChar(s.charAt(j))) {
+                    j++;
+                }
+                if (j - (start + pLen) >= 8) {
+                    return false;
+                }
+            }
+        }
+        if (len >= 12 && s.startsWith("eyJ", start) && containsChar(s, start + 3, end, '.')) {
+            return false;
+        }
         for (int k = start + 1; k < end; k++) {
             char c = s.charAt(k);
             if (!isAsciiAlphaNum(c) && c != '-' && c != '_' && c != '/' && c != '.' && c != '+') {

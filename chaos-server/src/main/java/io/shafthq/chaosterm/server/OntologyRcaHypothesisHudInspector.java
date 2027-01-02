@@ -624,25 +624,31 @@ public final class OntologyRcaHypothesisHudInspector {
             if (!allowSpaces && c == ' ') {
                 break;
             }
-            if (quoteMode == 1) {
-                if (c == '"') {
+            if (quoteMode == 1 || quoteMode == 2) {
+                char q = (quoteMode == 1) ? '"' : '\'';
+                if (c == q) {
                     break;
                 }
-                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\\')) {
+                if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == q || s.charAt(p + 1) == '\\')) {
                     p += 2;
                     continue;
                 }
-            } else if (quoteMode == 2) {
-                if (c == '\'') {
-                    break;
-                }
-            } else if (quoteMode == 3) {
-                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '"') {
-                    break;
-                }
-            } else if (quoteMode == 4) {
-                if (c == '\\' && p + 1 < n && s.charAt(p + 1) == '\'') {
-                    break;
+            } else if (quoteMode == 3 || quoteMode == 4) {
+                char q = (quoteMode == 3) ? '"' : '\'';
+                if (c == '\\') {
+                    int bs = 1;
+                    while (p + bs < n && s.charAt(p + bs) == '\\') {
+                        bs++;
+                    }
+                    if (p + bs < n && s.charAt(p + bs) == q) {
+                        if ((bs & 3) == 1) {
+                            return p + bs - 1;
+                        }
+                        p += bs + 1;
+                        continue;
+                    }
+                    p += bs;
+                    continue;
                 }
             } else {
                 if (c == '\\' && p + 1 < n && (s.charAt(p + 1) == '"' || s.charAt(p + 1) == '\'')) {

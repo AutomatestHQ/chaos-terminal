@@ -376,6 +376,13 @@ public final class ConnectionDoctorAndDeckHudInspectorTest {
         Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
                 "Authorization: Bearer " + sk444 + "\u200B/" + tail444 + " OTP 904321\u200Bexpires", false))
                 .isEqualTo("Authorization: Bearer [REDACTED_TOKEN] OTP [REDACTED_OTP]expires");
+        // R1 regression: raw prefixed-key Authorization header must not swallow following OTP token
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: " + sk444 + " OTP 904321\u200Bexpires", false))
+                .isEqualTo("Authorization: [REDACTED_TOKEN] OTP [REDACTED_OTP]expires");
+        Assertions.assertThat(ConnectionDoctorAndDeckHudInspector.redactSensitiveText(
+                "Authorization: " + sk444 + "/" + tail444 + " ok", false))
+                .isEqualTo("Authorization: [REDACTED_TOKEN] ok");
         // Verify downstream LinearSecretScrubber HUD callers also redact unquoted tails
         Assertions.assertThat(SkillCatalogAndSentinelHudInspector.sanitizeHudPayload(
                 "\u001BPd\u0018Authorization: Bearer " + sk444 + "/" + tail444))
