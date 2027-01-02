@@ -28,6 +28,12 @@ public final class TerminalHudTextSanitizerTest {
         assertThat(TerminalHudTextSanitizer.sanitize("\u001B[1;2\u0018PAYLOAD")).isEqualTo("PAYLOAD");
         assertThat(TerminalHudTextSanitizer.sanitize("\u001BPfoo\u0007bar\u001B\\PAYLOAD")).isEqualTo("PAYLOAD");
         assertThat(TerminalHudTextSanitizer.sanitize("\u001B]0;hdr\u001B[31m\u0007PAYLOAD")).isEqualTo("PAYLOAD");
+        // VT500 ESC / C1 introducer re-entry inside OSC/DCS aborts the string sequence cleanly without swallowing payload
+        assertThat(TerminalHudTextSanitizer.sanitize("\u001B]0;x\u001B[0mPAYLOAD")).isEqualTo("PAYLOAD");
+        assertThat(TerminalHudTextSanitizer.sanitize("\u001BPx\u001B[31mPAYLOAD")).isEqualTo("PAYLOAD");
+        assertThat(TerminalHudTextSanitizer.sanitize("\u001B]0;x\u009B31mPAYLOAD")).isEqualTo("PAYLOAD");
+        assertThat(MicroGenPtyGrammarAndTurnHudFrame.buildHudStrip("\u001B]0;x\u001B[0mPAYLOAD", "ok"))
+                .contains("PAYLOAD");
         assertThat(TerminalHudTextSanitizer.sanitize(C1_CSI + C1_OSC + C1_DCS)).isEqualTo("XXX");
         assertThat(TerminalHudTextSanitizer.sanitize(BIDI_LRM_RLM)).isEqualTo("ABC");
         assertThat(TerminalHudTextSanitizer.sanitize(UNICODE_TAG)).isEqualTo("AB");

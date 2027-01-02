@@ -226,8 +226,12 @@ public final class TerminalHudTextSanitizer {
             if (c == '\u009C' || c == '\u0018' || c == '\u001A') {
                 return i + 1;
             }
-            if (c == '\u001B' && i + 1 < len && s.charAt(i + 1) == '\\') {
-                return i + 2;
+            if (c == '\u001B') {
+                return (i + 1 < len && s.charAt(i + 1) == '\\') ? i + 2 : i;
+            }
+            if (c == '\u0090' || c == '\u0098' || c == '\u009B'
+                    || c == '\u009D' || c == '\u009E' || c == '\u009F') {
+                return i;
             }
             i++;
         }

@@ -34,20 +34,23 @@ public final class TerminalSessionHybridRagRecall {
     private static final Pattern BEARER_PATTERN = Pattern.compile(
             "(?i)\\bbearer\\s+[A-Za-z0-9._\\-+/=]{8,}");
     private static final Pattern BASIC_AUTH_PATTERN = Pattern.compile(
-            "(?i)(authorization\\s*:\\s*basic)\\s+[A-Za-z0-9._\\-+/=]{6,}");
+            "(?i)(authorization(?:\\\\?[\"'])?\\s*:\\s*(?:\\\\?[\"'])?\\s*basic)\\s+[A-Za-z0-9._\\-+/=]{6,}");
 
     private static final Pattern FORK_BOMB_PATTERN = Pattern.compile(
             ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}\\s*;\\s*:");
     private static final Pattern SHELL_SEGMENT_SPLIT = Pattern.compile("[;|&\\n()`]+");
     private static final Pattern CHMOD_OCTAL_777 = Pattern.compile("0*[0-7]?777");
-    private static final Pattern CHMOD_SYMBOLIC_CLAUSE = Pattern.compile("(?i)([augo]*)([+=])([rwxXst]+)");
+    private static final Pattern CHMOD_SYMBOLIC_CLAUSE = Pattern.compile("(?i)([augo]*)((?:[+=-][rwxXst]+)+)");
+    private static final Pattern SIGNAL_SPEC_PATTERN = Pattern.compile(
+            "(?:[0-9]{1,2}|(?:SIG)?[A-Z][A-Z0-9+-]{1,15})(?:,(?:[0-9]{1,2}|(?:SIG)?[A-Z][A-Z0-9+-]{1,15}))*");
     private static final Set<String> SUDO_ARG_FLAGS = Set.of(
             "-u", "-g", "-U", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t",
             "--user", "--group", "--other-user", "--close-from", "--chdir", "--chroot",
             "--command-timeout", "--host", "--prompt", "--role", "--type");
     private static final Set<String> ENV_ARG_FLAGS = Set.of(
             "-u", "-C", "-a", "-P",
-            "--unset", "--chdir", "--argv0",
+            "--unset", "--chdir", "--argv0");
+    private static final Set<String> ENV_OPTIONAL_SIGNAL_FLAGS = Set.of(
             "--block-signal", "--default-signal", "--ignore-signal");
     private static final Set<String> NICE_ARG_FLAGS = Set.of("-n", "--adjustment");
     private static final Set<String> IONICE_ARG_FLAGS = Set.of(
@@ -58,8 +61,8 @@ public final class TerminalSessionHybridRagRecall {
             "-i", "-o", "-e", "--input", "--output", "--error");
     private static final Set<String> XARGS_ARG_FLAGS = Set.of(
             "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
-            "--arg-file", "--delimiter", "--eof", "--replace",
-            "--max-lines", "--max-args", "--max-procs", "--max-chars");
+            "--arg-file", "--delimiter", "--max-lines", "--max-args",
+            "--max-procs", "--max-chars", "--process-slot-var");
     private static final Set<String> EXEC_ARG_FLAGS = Set.of("-a");
     private static final Set<String> SHELL_LONG_ARG_FLAGS = Set.of("--rcfile", "--init-file");
     private static final Set<String> SHELL_NAMES = Set.of("sh", "bash", "dash", "zsh", "ksh", "ash");
@@ -203,15 +206,10 @@ public final class TerminalSessionHybridRagRecall {
     private static String extractSensitiveKeySuffix(String s, int start, int end) {
         String key = s.substring(start, end);
         String low = key.toLowerCase(Locale.ROOT);
-        if (low.equals("api_key") || low.equals("api-key") || low.equals("apikey")
-                || low.equals("token") || low.equals("password") || low.equals("passwd")
-                || low.equals("secret") || low.equals("private_key") || low.equals("private-key")
-                || low.endsWith("_api_key") || low.endsWith("-api-key")
-                || low.endsWith("_token") || low.endsWith("-token")
-                || low.endsWith("_password") || low.endsWith("-password")
-                || low.endsWith("_passwd") || low.endsWith("-passwd")
-                || low.endsWith("_secret") || low.endsWith("-secret")
-                || low.endsWith("_private_key") || low.endsWith("-private-key")) {
+        if (low.endsWith("api_key") || low.endsWith("api-key") || low.endsWith("apikey")
+                || low.endsWith("token") || low.endsWith("password") || low.endsWith("passwd")
+                || low.endsWith("secret")
+                || low.endsWith("private_key") || low.endsWith("private-key") || low.endsWith("privatekey")) {
             return key;
         }
         return null;
@@ -219,14 +217,6 @@ public final class TerminalSessionHybridRagRecall {
 
     private static int consumeOptionalKeyClosingQuote(String s, int keyStart, int keyEnd) {
         int len = s.length();
-        if (keyStart >= 2
-                && s.charAt(keyStart - 2) == '\\'
-                && (s.charAt(keyStart - 1) == '"' || s.charAt(keyStart - 1) == '\'')) {
-            char q = s.charAt(keyStart - 1);
-            if (keyEnd + 1 < len && s.charAt(keyEnd) == '\\' && s.charAt(keyEnd + 1) == q) {
-                return keyEnd + 2;
-            }
-        }
         if (keyEnd + 1 < len && s.charAt(keyEnd) == '\\'
                 && (s.charAt(keyEnd + 1) == '"' || s.charAt(keyEnd + 1) == '\'')) {
             return keyEnd + 2;
@@ -403,6 +393,12 @@ public final class TerminalSessionHybridRagRecall {
                             break;
                         }
                     }
+                    if (ENV_OPTIONAL_SIGNAL_FLAGS.contains(opt)) {
+                        if (idx < tokens.length && SIGNAL_SPEC_PATTERN.matcher(tokens[idx]).matches()) {
+                            idx++;
+                        }
+                        continue;
+                    }
                     if (optionTakesSeparateArg(opt, ENV_ARG_FLAGS) && idx < tokens.length) {
                         idx++;
                     }
@@ -449,10 +445,10 @@ public final class TerminalSessionHybridRagRecall {
                 int scan = idx + 1;
                 boolean foundC = false;
                 while (scan < tokens.length
-                        && (tokens[scan].startsWith("-") || tokens[scan].startsWith("+"))
-                        && tokens[scan].length() > 1) {
+                        && (tokens[scan].startsWith("-")
+                                || (tokens[scan].startsWith("+") && tokens[scan].length() > 1))) {
                     String opt = tokens[scan++];
-                    if ("--".equals(opt)) {
+                    if ("--".equals(opt) || "-".equals(opt)) {
                         break;
                     }
                     if (opt.startsWith("--")) {
@@ -473,12 +469,6 @@ public final class TerminalSessionHybridRagRecall {
                     while (extraArgs > 0 && scan < tokens.length) {
                         scan++;
                         extraArgs--;
-                    }
-                    if (foundC) {
-                        if (scan < tokens.length && "--".equals(tokens[scan])) {
-                            scan++;
-                        }
-                        break;
                     }
                 }
                 if (foundC) {
@@ -602,21 +592,30 @@ public final class TerminalSessionHybridRagRecall {
             if (!who.isEmpty() && who.indexOf('a') < 0 && who.indexOf('o') < 0) {
                 continue;
             }
-            String perms = m.group(3).toLowerCase(Locale.ROOT);
-            if (perms.indexOf('r') >= 0) {
-                worldR = true;
-            }
-            if (perms.indexOf('w') >= 0) {
-                worldW = true;
-            }
-            if (perms.indexOf('x') >= 0) {
-                worldX = true;
-            }
-            if (worldR && worldW && worldX) {
-                return true;
+            String ops = m.group(2).toLowerCase(Locale.ROOT);
+            char op = '+';
+            for (int k = 0; k < ops.length(); k++) {
+                char c = ops.charAt(k);
+                if (c == '+' || c == '=' || c == '-') {
+                    op = c;
+                    if (op == '=') {
+                        worldR = false;
+                        worldW = false;
+                        worldX = false;
+                    }
+                    continue;
+                }
+                boolean enable = (op != '-');
+                if (c == 'r') {
+                    worldR = enable;
+                } else if (c == 'w') {
+                    worldW = enable;
+                } else if (c == 'x') {
+                    worldX = enable;
+                }
             }
         }
-        return false;
+        return worldR && worldW && worldX;
     }
 
     private static boolean optionTakesSeparateArg(String opt, Set<String> argFlags) {

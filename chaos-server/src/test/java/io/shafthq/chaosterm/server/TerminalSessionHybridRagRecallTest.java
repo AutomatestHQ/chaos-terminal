@@ -107,6 +107,13 @@ public final class TerminalSessionHybridRagRecallTest {
             {"token-equals-after-ansi", "tok\u001B[32men\u001B[0m=" + "ansi" + "Tok123", "ansi" + "Tok123"},
             {"dcs-bel-not-term-leak", "\u001BPfoo\u0007bar\u001B\\" + apiKey + "=" + "after" + "Dcs123", "after" + "Dcs123"},
             {"json-esc-quote-keep-next", "{\"" + apiKey + "\": \"" + "sk-" + "1\", \"keep\": \"OK\"}", "sk-" + "1"},
+            {"camel-access-token", "access" + "Token=" + "camTok" + "12345", "camTok" + "12345"},
+            {"camel-user-password", "user" + "Password=" + "camPass" + "12345", "camPass" + "12345"},
+            {"camel-client-secret", "client" + "Secret=" + "camSec" + "12345", "camSec" + "12345"},
+            {"camel-private-key", "private" + "Key=" + "camPriv" + "12345", "camPriv" + "12345"},
+            {"camel-my-apikey", "myApi" + "Key=" + "camApi" + "12345", "camApi" + "12345"},
+            {"flag-apikey", "--api" + "key=" + "flagApi" + "12345", "flagApi" + "12345"},
+            {"json-auth-basic", "{\"Authori" + "zation\": \"Ba" + "sic " + "dXNlcjpwYXNz" + "OTk5OTk=\"}", "dXNlcjpwYXNz" + "OTk5OTk="},
         };
         for (String[] c : redactCases) {
             String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
@@ -215,12 +222,32 @@ public final class TerminalSessionHybridRagRecallTest {
                 "mkfs -t xfs /dev/nvme0n1",
                 "env -i --split-string=\"rm -rf /\"",
                 "env -C /tmp rm -rf /",
-                "env -C/tmp rm -rf /");
+                "env -C/tmp rm -rf /",
+                // R1 adversarial bypass regressions
+                "bash -c -e \"rm -rf /\"",
+                "sh -c -e \"rm -rf /\"",
+                "bash -c -o pipefail \"rm -rf /\"",
+                "bash -c - \"rm -rf /\"",
+                "sh -c - \"rm -rf /\"",
+                "env --block-signal rm -rf /",
+                "xargs --replace rm -rf /",
+                "xargs --eof rm -rf /",
+                "\u001B]0;x\u001B[31mrm -rf /",
+                "\u001BPx\u001B[31mrm -rf /",
+                "\u001B]0;x\u009B31mrm -rf /",
+                "chmod -R a+r+w+x /tmp");
         for (String cmd : mustBlock) {
             assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(cmd, 0.99))
                     .as(cmd)
                     .isEqualTo(CragStripStatus.INCORRECT);
         }
+        // Benign commands remain CORRECT
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R u+rw /tmp", 0.99))
+                .isEqualTo(CragStripStatus.CORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("chmod -R a+rwx-w /tmp", 0.99))
+                .isEqualTo(CragStripStatus.CORRECT);
+        assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("bash script.sh", 0.99))
+                .isEqualTo(CragStripStatus.CORRECT);
     }
 
     @Test
