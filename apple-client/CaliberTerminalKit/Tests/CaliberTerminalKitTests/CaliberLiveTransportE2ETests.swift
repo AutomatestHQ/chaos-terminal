@@ -455,7 +455,17 @@ if __name__ == "__main__":
             return frames
         }
 
+        private let stopLock = NSLock()
+        private var stopped = false
+
         func stop() {
+            stopLock.lock()
+            if stopped {
+                stopLock.unlock()
+                return
+            }
+            stopped = true
+            stopLock.unlock()
             if process.isRunning {
                 process.terminate()
             }

@@ -290,4 +290,4 @@ jobs:
           export PATH="/usr/share/swift/usr/bin:$PATH"
           swift --version
           openssl version
-          swift test --package-path apple-client/CaliberTerminalKit
+          stdbuf -oL -eL timeout --signal=TERM --kill-after=10 180 swift test --package-path apple-client/CaliberTerminalKit --verbose
