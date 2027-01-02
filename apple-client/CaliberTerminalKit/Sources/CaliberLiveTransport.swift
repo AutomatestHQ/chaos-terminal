@@ -1738,10 +1738,15 @@ public struct CaliberTransportTarget: Sendable, Equatable {
 
 /// Abstract TLS 1.3 WebSocket channel enabling deterministic loopback tests across platforms.
 public protocol CaliberWebSocketChannel: AnyObject, Sendable {
+    var verifiedPeerSpkiSha256Hex: String? { get }
     func connect(target: CaliberTransportTarget) async throws
     func send(text: String) async throws
     func receive() async throws -> String?
     func close() async
+}
+
+public extension CaliberWebSocketChannel {
+    var verifiedPeerSpkiSha256Hex: String? { nil }
 }
 
 #if canImport(Network) && canImport(Security)
@@ -1753,10 +1758,21 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
     private let connectTimeoutSeconds: TimeInterval
     private var connection: NWConnection?
     private var pinVerificationError: CaliberTransportError?
+    private var verifiedPeerSpkiHexStorage: String?
     private var receiveBuffer = Data()
     private var fragmentedOpcode: UInt8?
     private var fragmentedPayload = Data()
     private var isClosed = false
+
+    public var verifiedPeerSpkiSha256Hex: String? {
+        withLock { verifiedPeerSpkiHexStorage }
+    }
+
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
 
     public init(connectTimeoutSeconds: TimeInterval = 10.0) {
         self.connectTimeoutSeconds = max(1.0, connectTimeoutSeconds)
@@ -1800,7 +1816,8 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
                     currentSpkiHex: pinCurrent,
                     nextSpkiHex: pinNext
                 ) {
-                case .success:
+                case .success(let verifiedSpki):
+                    self.recordVerifiedPeerSpki(verifiedSpki)
                     complete(true)
                 case .failure(let err):
                     self.recordPinError(err)
@@ -1823,14 +1840,15 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(cleanHost), port: nwPort)
         let conn = NWConnection(to: endpoint, using: parameters)
 
-        lock.lock()
-        self.connection = conn
-        self.pinVerificationError = nil
-        self.receiveBuffer = Data()
-        self.fragmentedOpcode = nil
-        self.fragmentedPayload = Data()
-        self.isClosed = false
-        lock.unlock()
+        withLock {
+            self.connection = conn
+            self.pinVerificationError = nil
+            self.verifiedPeerSpkiHexStorage = nil
+            self.receiveBuffer = Data()
+            self.fragmentedOpcode = nil
+            self.fragmentedPayload = Data()
+            self.isClosed = false
+        }
 
         try await awaitReady(connection: conn)
 
@@ -1878,25 +1896,25 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
                 await close()
                 return nil
             }
-            lock.lock()
-            receiveBuffer.append(chunk)
-            lock.unlock()
+            withLock {
+                receiveBuffer.append(chunk)
+            }
         }
     }
 
     public func close() async {
-        lock.lock()
-        if isClosed {
-            lock.unlock()
-            return
+        let conn: NWConnection? = withLock {
+            if isClosed {
+                return nil
+            }
+            isClosed = true
+            let active = connection
+            connection = nil
+            receiveBuffer = Data()
+            fragmentedOpcode = nil
+            fragmentedPayload = Data()
+            return active
         }
-        isClosed = true
-        let conn = connection
-        connection = nil
-        receiveBuffer = Data()
-        fragmentedOpcode = nil
-        fragmentedPayload = Data()
-        lock.unlock()
 
         if let conn {
             if let closeFrame = try? CaliberRfc6455Codec.encodeClientFrame(
@@ -1910,38 +1928,40 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
     }
 
     private func recordPinError(_ err: CaliberTransportError) {
-        lock.lock()
-        if pinVerificationError == nil {
-            pinVerificationError = err
+        withLock {
+            if pinVerificationError == nil {
+                pinVerificationError = err
+            }
         }
-        lock.unlock()
+    }
+
+    private func recordVerifiedPeerSpki(_ spkiHex: String) {
+        withLock {
+            verifiedPeerSpkiHexStorage = spkiHex
+        }
     }
 
     private func currentPinError() -> CaliberTransportError? {
-        lock.lock()
-        defer { lock.unlock() }
-        return pinVerificationError
+        withLock { pinVerificationError }
     }
 
     private func isChannelClosed() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return isClosed
+        withLock { isClosed }
     }
 
     private func requireActiveConnection() throws -> NWConnection {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isClosed, let conn = connection else {
-            throw CaliberTransportError.notConnected
+        try withLock {
+            guard !isClosed, let conn = connection else {
+                throw CaliberTransportError.notConnected
+            }
+            return conn
         }
-        return conn
     }
 
     private func decodeNextBufferedFrame() throws -> CaliberRfc6455Codec.DecodedFrame? {
-        lock.lock()
-        defer { lock.unlock() }
-        return try CaliberRfc6455Codec.decodeServerFrame(from: &receiveBuffer)
+        try withLock {
+            try CaliberRfc6455Codec.decodeServerFrame(from: &receiveBuffer)
+        }
     }
 
     private func handleDecodedFrame(
@@ -1963,45 +1983,40 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
             await close()
             return nil
         case CaliberRfc6455Codec.opcodeText, CaliberRfc6455Codec.opcodeBinary:
-            lock.lock()
-            if fragmentedOpcode != nil {
-                lock.unlock()
-                throw CaliberTransportError.protocolError("New data frame started before FIN")
-            }
-            if frame.fin {
-                lock.unlock()
-                guard let text = String(data: frame.payload, encoding: .utf8) else {
-                    throw CaliberTransportError.protocolError("Invalid UTF-8 in WebSocket frame")
+            return try withLock {
+                if fragmentedOpcode != nil {
+                    throw CaliberTransportError.protocolError("New data frame started before FIN")
                 }
-                return text
+                if frame.fin {
+                    guard let text = String(data: frame.payload, encoding: .utf8) else {
+                        throw CaliberTransportError.protocolError("Invalid UTF-8 in WebSocket frame")
+                    }
+                    return text
+                }
+                fragmentedOpcode = frame.opcode
+                fragmentedPayload = frame.payload
+                return nil
             }
-            fragmentedOpcode = frame.opcode
-            fragmentedPayload = frame.payload
-            lock.unlock()
-            return nil
         case CaliberRfc6455Codec.opcodeContinuation:
-            lock.lock()
-            guard fragmentedOpcode != nil else {
-                lock.unlock()
-                throw CaliberTransportError.protocolError("Unexpected WebSocket continuation frame")
-            }
-            if fragmentedPayload.count + frame.payload.count > CaliberRfc6455Codec.maxPayloadBytes {
-                lock.unlock()
-                throw CaliberTransportError.frameTooLarge
-            }
-            fragmentedPayload.append(frame.payload)
-            if frame.fin {
-                let complete = fragmentedPayload
-                fragmentedOpcode = nil
-                fragmentedPayload = Data()
-                lock.unlock()
-                guard let text = String(data: complete, encoding: .utf8) else {
-                    throw CaliberTransportError.protocolError("Invalid UTF-8 in fragmented frame")
+            return try withLock {
+                guard fragmentedOpcode != nil else {
+                    throw CaliberTransportError.protocolError("Unexpected WebSocket continuation frame")
                 }
-                return text
+                if fragmentedPayload.count + frame.payload.count > CaliberRfc6455Codec.maxPayloadBytes {
+                    throw CaliberTransportError.frameTooLarge
+                }
+                fragmentedPayload.append(frame.payload)
+                if frame.fin {
+                    let complete = fragmentedPayload
+                    fragmentedOpcode = nil
+                    fragmentedPayload = Data()
+                    guard let text = String(data: complete, encoding: .utf8) else {
+                        throw CaliberTransportError.protocolError("Invalid UTF-8 in fragmented frame")
+                    }
+                    return text
+                }
+                return nil
             }
-            lock.unlock()
-            return nil
         default:
             throw CaliberTransportError.protocolError("Unsupported WebSocket opcode")
         }
@@ -2100,24 +2115,26 @@ public final class CaliberNwTlsWebSocketChannel: CaliberWebSocketChannel, @unche
     private func readHttpUpgradeHeaders(on conn: NWConnection) async throws -> Data {
         let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
         while true {
-            lock.lock()
-            if let range = receiveBuffer.range(of: delimiter) {
-                let header = Data(receiveBuffer[receiveBuffer.startIndex..<range.upperBound])
-                receiveBuffer = Data(receiveBuffer[range.upperBound...])
-                lock.unlock()
+            let (header, currentSize): (Data?, Int) = withLock {
+                if let range = receiveBuffer.range(of: delimiter) {
+                    let h = Data(receiveBuffer[receiveBuffer.startIndex..<range.upperBound])
+                    receiveBuffer = Data(receiveBuffer[range.upperBound...])
+                    return (h, 0)
+                }
+                return (nil, receiveBuffer.count)
+            }
+            if let header {
                 return header
             }
-            let currentSize = receiveBuffer.count
-            lock.unlock()
             if currentSize > CaliberRfc6455Codec.maxHeaderBytes {
                 throw CaliberTransportError.handshakeFailed("Upgrade response header exceeds limit")
             }
             guard let chunk = try await receiveRaw(on: conn), !chunk.isEmpty else {
                 throw CaliberTransportError.handshakeFailed("EOF before HTTP 101 upgrade headers")
             }
-            lock.lock()
-            receiveBuffer.append(chunk)
-            lock.unlock()
+            withLock {
+                receiveBuffer.append(chunk)
+            }
         }
     }
 
@@ -2224,6 +2241,7 @@ public actor CaliberLiveTransportClient {
                 }
                 let nonce = randomHex16Bytes()
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                let verifiedServerSpki = channel.verifiedPeerSpkiSha256Hex ?? target.currentSpkiSha256Hex
                 let transcriptHmac: String?
                 if let saltHex = installationSaltHex, !saltHex.isEmpty {
                     transcriptHmac = CaliberSpkiPinVerifier.computeAuthHelloTranscriptHmacHex(
@@ -2233,7 +2251,7 @@ public actor CaliberLiveTransportClient {
                         clientDeviceSealHash: clientDeviceSealHash,
                         timestampMs: nowMs,
                         nonceHex: nonce,
-                        serverSpkiHex: target.currentSpkiSha256Hex
+                        serverSpkiHex: verifiedServerSpki
                     )
                 } else {
                     transcriptHmac = nil

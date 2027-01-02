@@ -1381,7 +1381,7 @@ public struct CaliberAsyncActionStateMachine: Sendable, Equatable {
             options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: "(?:\\[[0-9A-Fa-f:]{2,}\\]|\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b)(?::\\d{1,5})?",
+            of: "(?:\\[[0-9A-Fa-f:]{2,}\\]|\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b|\\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}\\b|(?:[0-9A-Fa-f]{1,4}:)?::[0-9A-Fa-f:]*)(?::\\d{1,5})?",
             with: "[REDACTED_HOST]",
             options: .regularExpression
         )

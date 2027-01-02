@@ -679,7 +679,7 @@ public struct CaliberQrPairingSheetView: View {
     @Binding public var pairingUriInput: String
     @Binding public var pairingErrorMessage: String?
     public let preferDarkMode: Bool
-    public let pairAction: CaliberAsyncActionController
+    @ObservedObject public var pairAction: CaliberAsyncActionController
     public let onPaired: @MainActor (CaliberPairingUri) async throws -> Void
     public let onDismiss: () -> Void
 
@@ -706,7 +706,7 @@ public struct CaliberQrPairingSheetView: View {
         self._pairingUriInput = pairingUriInput
         self._pairingErrorMessage = pairingErrorMessage
         self.preferDarkMode = preferDarkMode
-        self.pairAction = pairAction
+        self._pairAction = ObservedObject(wrappedValue: pairAction)
         self.onPaired = onPaired
         self.onDismiss = onDismiss
     }
@@ -830,7 +830,9 @@ public struct CaliberQrPairingSheetView: View {
                             try await onPaired(pairedUri)
                             onDismiss()
                         } catch {
-                            pairingErrorMessage = error.localizedDescription
+                            pairingErrorMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                                error.localizedDescription
+                            )
                             throw error
                         }
                     }
@@ -1047,7 +1049,9 @@ public struct CaliberQrPairingSheetView: View {
                         try await onPaired(parsed)
                         onDismiss()
                     } catch {
-                        pairingErrorMessage = error.localizedDescription
+                        pairingErrorMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                            error.localizedDescription
+                        )
                         throw error
                     }
                 }
@@ -1069,7 +1073,9 @@ public struct CaliberQrPairingSheetView: View {
                 try await onPaired(parsed)
                 onDismiss()
             } catch {
-                pairingErrorMessage = error.localizedDescription
+                pairingErrorMessage = CaliberAsyncActionStateMachine.redactErrorMessage(
+                    error.localizedDescription
+                )
                 throw error
             }
         case .failure:

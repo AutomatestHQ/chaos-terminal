@@ -271,6 +271,7 @@ def main():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", 0))
     srv.listen(16)
+    srv.settimeout(0.2)
     port = srv.getsockname()[1]
 
     stop_flag = threading.Event()
@@ -281,23 +282,29 @@ def main():
             srv.close()
         except Exception:
             pass
+        raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, on_term)
     signal.signal(signal.SIGINT, on_term)
 
     print(f"READY {port}", flush=True)
-    threads = []
-    while not stop_flag.is_set():
+    try:
+        while not stop_flag.is_set():
+            try:
+                client, _addr = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=handle_client, args=(client, ctx, log_lock, opts["log"]), daemon=True)
+            t.start()
+    except SystemExit:
+        pass
+    finally:
         try:
-            client, _addr = srv.accept()
-        except OSError:
-            break
-        t = threading.Thread(target=handle_client, args=(client, ctx, log_lock, opts["log"]), daemon=True)
-        t.start()
-        threads.append(t)
-
-    for t in threads:
-        t.join(timeout=1.0)
+            srv.close()
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     main()
@@ -491,11 +498,14 @@ import base64
 import json
 import os
 import select
+import signal
 import socket
 import ssl
 import sys
 
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     host = sys.argv[1]
     port = int(sys.argv[2])
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -593,10 +603,27 @@ if __name__ == "__main__":
         private var stdinHandle: FileHandle?
         private var lineReader: PipeLineReader?
         private var scriptUrl: URL?
+        private var verifiedPeerSpkiStorage: String?
         private var receiveBuffer = Data()
         private var fragmentedOpcode: UInt8?
         private var fragmentedPayload = Data()
         private var closed = false
+
+        var verifiedPeerSpkiSha256Hex: String? {
+            withLock { verifiedPeerSpkiStorage }
+        }
+
+        private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return try body()
+        }
+
+        private func withWriteLock<T>(_ body: () throws -> T) rethrows -> T {
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            return try body()
+        }
 
         func connect(target: CaliberTransportTarget) async throws {
             let tmpScript = FileManager.default.temporaryDirectory
@@ -614,16 +641,19 @@ if __name__ == "__main__":
             try proc.run()
 
             let reader = PipeLineReader(handle: outPipe.fileHandleForReading)
-            lock.lock()
-            self.process = proc
-            self.stdinHandle = inPipe.fileHandleForWriting
-            self.lineReader = reader
-            self.scriptUrl = tmpScript
-            self.receiveBuffer = Data()
-            self.fragmentedOpcode = nil
-            self.fragmentedPayload = Data()
-            self.closed = false
-            lock.unlock()
+            withWriteLock {
+                self.stdinHandle = inPipe.fileHandleForWriting
+            }
+            withLock {
+                self.process = proc
+                self.lineReader = reader
+                self.scriptUrl = tmpScript
+                self.verifiedPeerSpkiStorage = nil
+                self.receiveBuffer = Data()
+                self.fragmentedOpcode = nil
+                self.fragmentedPayload = Data()
+                self.closed = false
+            }
 
             guard let hsLine = await readLineAsync(reader: reader),
                   let hsObj = try? JSONSerialization.jsonObject(with: Data(hsLine.utf8)) as? [String: Any],
@@ -642,7 +672,8 @@ if __name__ == "__main__":
                 nextSpkiHex: target.nextSpkiSha256Hex
             )
             switch verification {
-            case .success:
+            case .success(let verifiedSpki):
+                withLock { self.verifiedPeerSpkiStorage = verifiedSpki }
                 writeLine("PROCEED")
             case .failure(let err):
                 writeLine("ABORT")
@@ -674,115 +705,127 @@ if __name__ == "__main__":
             try sendRaw(frame)
         }
 
+        private enum ReceiveStep {
+            case closed
+            case needData(PipeLineReader?)
+            case sendPong(Data)
+            case continueReading
+            case closeAndReturnNil
+            case emitText(String)
+        }
+
+        private func pollNextReceiveStep() throws -> ReceiveStep {
+            try withLock {
+                if closed {
+                    return .closed
+                }
+                guard let frame = try CaliberRfc6455Codec.decodeServerFrame(from: &receiveBuffer) else {
+                    return .needData(lineReader)
+                }
+                if frame.opcode == CaliberRfc6455Codec.opcodePing {
+                    return .sendPong(frame.payload)
+                }
+                if frame.opcode == CaliberRfc6455Codec.opcodePong {
+                    return .continueReading
+                }
+                if frame.opcode == CaliberRfc6455Codec.opcodeClose {
+                    return .closeAndReturnNil
+                }
+                if frame.opcode == CaliberRfc6455Codec.opcodeText
+                    || frame.opcode == CaliberRfc6455Codec.opcodeBinary {
+                    if fragmentedOpcode != nil {
+                        throw CaliberTransportError.protocolError("New data frame started before FIN")
+                    }
+                    if frame.fin {
+                        guard let text = String(data: frame.payload, encoding: .utf8) else {
+                            throw CaliberTransportError.protocolError("Invalid UTF-8 frame")
+                        }
+                        return .emitText(text)
+                    }
+                    fragmentedOpcode = frame.opcode
+                    fragmentedPayload = frame.payload
+                    return .continueReading
+                }
+                if frame.opcode == CaliberRfc6455Codec.opcodeContinuation {
+                    guard fragmentedOpcode != nil else {
+                        throw CaliberTransportError.protocolError("Unexpected continuation frame")
+                    }
+                    if fragmentedPayload.count + frame.payload.count > CaliberRfc6455Codec.maxPayloadBytes {
+                        throw CaliberTransportError.frameTooLarge
+                    }
+                    fragmentedPayload.append(frame.payload)
+                    if frame.fin {
+                        let full = fragmentedPayload
+                        fragmentedOpcode = nil
+                        fragmentedPayload = Data()
+                        guard let text = String(data: full, encoding: .utf8) else {
+                            throw CaliberTransportError.protocolError("Invalid UTF-8 fragmented frame")
+                        }
+                        return .emitText(text)
+                    }
+                    return .continueReading
+                }
+                throw CaliberTransportError.protocolError("Unsupported opcode")
+            }
+        }
+
         func receive() async throws -> String? {
             while true {
-                lock.lock()
-                if closed {
-                    lock.unlock()
+                switch try pollNextReceiveStep() {
+                case .closed:
                     return nil
-                }
-                if let frame = try CaliberRfc6455Codec.decodeServerFrame(from: &receiveBuffer) {
-                    if frame.opcode == CaliberRfc6455Codec.opcodePing {
-                        lock.unlock()
-                        if let pong = try? CaliberRfc6455Codec.encodeClientFrame(
-                            opcode: CaliberRfc6455Codec.opcodePong,
-                            payload: frame.payload
-                        ) {
-                            try? sendRaw(pong)
-                        }
-                        continue
+                case .closeAndReturnNil:
+                    await close()
+                    return nil
+                case .continueReading:
+                    continue
+                case .sendPong(let payload):
+                    if let pong = try? CaliberRfc6455Codec.encodeClientFrame(
+                        opcode: CaliberRfc6455Codec.opcodePong,
+                        payload: payload
+                    ) {
+                        try? sendRaw(pong)
                     }
-                    if frame.opcode == CaliberRfc6455Codec.opcodePong {
-                        lock.unlock()
-                        continue
-                    }
-                    if frame.opcode == CaliberRfc6455Codec.opcodeClose {
-                        lock.unlock()
+                    continue
+                case .emitText(let text):
+                    return text
+                case .needData(let reader):
+                    guard let chunk = await readNextRxChunkAsync(reader: reader), !chunk.isEmpty else {
                         await close()
                         return nil
                     }
-                    if frame.opcode == CaliberRfc6455Codec.opcodeText
-                        || frame.opcode == CaliberRfc6455Codec.opcodeBinary {
-                        if fragmentedOpcode != nil {
-                            lock.unlock()
-                            throw CaliberTransportError.protocolError("New data frame started before FIN")
-                        }
-                        if frame.fin {
-                            lock.unlock()
-                            guard let text = String(data: frame.payload, encoding: .utf8) else {
-                                throw CaliberTransportError.protocolError("Invalid UTF-8 frame")
-                            }
-                            return text
-                        }
-                        fragmentedOpcode = frame.opcode
-                        fragmentedPayload = frame.payload
-                        lock.unlock()
-                        continue
+                    withLock {
+                        receiveBuffer.append(chunk)
                     }
-                    if frame.opcode == CaliberRfc6455Codec.opcodeContinuation {
-                        guard fragmentedOpcode != nil else {
-                            lock.unlock()
-                            throw CaliberTransportError.protocolError("Unexpected continuation frame")
-                        }
-                        if fragmentedPayload.count + frame.payload.count > CaliberRfc6455Codec.maxPayloadBytes {
-                            lock.unlock()
-                            throw CaliberTransportError.frameTooLarge
-                        }
-                        fragmentedPayload.append(frame.payload)
-                        if frame.fin {
-                            let full = fragmentedPayload
-                            fragmentedOpcode = nil
-                            fragmentedPayload = Data()
-                            lock.unlock()
-                            guard let text = String(data: full, encoding: .utf8) else {
-                                throw CaliberTransportError.protocolError("Invalid UTF-8 fragmented frame")
-                            }
-                            return text
-                        }
-                        lock.unlock()
-                        continue
-                    }
-                    lock.unlock()
-                    throw CaliberTransportError.protocolError("Unsupported opcode")
                 }
-                let reader = lineReader
-                lock.unlock()
-
-                guard let chunk = await readNextRxChunkAsync(reader: reader), !chunk.isEmpty else {
-                    await close()
-                    return nil
-                }
-                lock.lock()
-                receiveBuffer.append(chunk)
-                lock.unlock()
             }
         }
 
         func close() async {
-            lock.lock()
-            if closed {
-                lock.unlock()
-                return
+            let (proc, script): (Process?, URL?) = withLock {
+                if closed {
+                    return (nil, nil)
+                }
+                closed = true
+                let p = process
+                process = nil
+                let s = scriptUrl
+                scriptUrl = nil
+                lineReader = nil
+                receiveBuffer = Data()
+                fragmentedOpcode = nil
+                fragmentedPayload = Data()
+                return (p, s)
             }
-            closed = true
-            let proc = process
-            process = nil
-            let script = scriptUrl
-            scriptUrl = nil
-            lineReader = nil
-            receiveBuffer = Data()
-            fragmentedOpcode = nil
-            fragmentedPayload = Data()
-            lock.unlock()
 
-            writeLock.lock()
-            let inH = stdinHandle
-            stdinHandle = nil
-            if let inH {
-                try? inH.write(contentsOf: Data("CLOSE\n".utf8))
-                try? inH.close()
+            withWriteLock {
+                let inH = stdinHandle
+                stdinHandle = nil
+                if let inH {
+                    try? inH.write(contentsOf: Data("CLOSE\n".utf8))
+                    try? inH.close()
+                }
             }
-            writeLock.unlock()
 
             if let proc {
                 await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
@@ -801,26 +844,24 @@ if __name__ == "__main__":
         }
 
         private func isChannelClosed() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return closed
+            withLock { closed }
         }
 
         private func writeLine(_ line: String) {
-            writeLock.lock()
-            defer { writeLock.unlock() }
-            guard let handle = stdinHandle else { return }
-            try? handle.write(contentsOf: Data((line + "\n").utf8))
+            withWriteLock {
+                guard let handle = stdinHandle else { return }
+                try? handle.write(contentsOf: Data((line + "\n").utf8))
+            }
         }
 
         private func sendRaw(_ data: Data) throws {
-            writeLock.lock()
-            defer { writeLock.unlock() }
-            guard !isChannelClosed(), let handle = stdinHandle else {
-                throw CaliberTransportError.notConnected
+            try withWriteLock {
+                guard !isChannelClosed(), let handle = stdinHandle else {
+                    throw CaliberTransportError.notConnected
+                }
+                let line = "TX \(data.base64EncodedString())\n"
+                try handle.write(contentsOf: Data(line.utf8))
             }
-            let line = "TX \(data.base64EncodedString())\n"
-            try handle.write(contentsOf: Data(line.utf8))
         }
 
         private func readLineAsync(reader: PipeLineReader?) async -> String? {
@@ -854,21 +895,23 @@ if __name__ == "__main__":
         private func readUpgradeHeaders() async throws -> Data {
             let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
             while true {
-                lock.lock()
-                if let range = receiveBuffer.range(of: delimiter) {
-                    let hdr = Data(receiveBuffer[receiveBuffer.startIndex..<range.upperBound])
-                    receiveBuffer = Data(receiveBuffer[range.upperBound...])
-                    lock.unlock()
+                let (hdr, reader): (Data?, PipeLineReader?) = withLock {
+                    if let range = receiveBuffer.range(of: delimiter) {
+                        let h = Data(receiveBuffer[receiveBuffer.startIndex..<range.upperBound])
+                        receiveBuffer = Data(receiveBuffer[range.upperBound...])
+                        return (h, nil)
+                    }
+                    return (nil, lineReader)
+                }
+                if let hdr {
                     return hdr
                 }
-                let reader = lineReader
-                lock.unlock()
                 guard let chunk = await readNextRxChunkAsync(reader: reader), !chunk.isEmpty else {
                     throw CaliberTransportError.handshakeFailed("EOF before HTTP 101 headers")
                 }
-                lock.lock()
-                receiveBuffer.append(chunk)
-                lock.unlock()
+                withLock {
+                    receiveBuffer.append(chunk)
+                }
             }
         }
     }
@@ -1092,10 +1135,36 @@ if __name__ == "__main__":
             nextSpkiSha256Hex: cert.spkiSha256Hex
         )
 
-        try await client.connect(profile: profile, preference: .lanOnly)
+        let saltHex = "00112233445566778899aabbccddeeff"
+        try await client.connect(
+            profile: profile,
+            preference: .lanOnly,
+            authIdToken: "rot-token",
+            clientDeviceSealHash: "seal-hash",
+            installationSaltHex: saltHex
+        )
         let snap = await client.currentSnapshot()
         XCTAssertEqual(snap.state, .connected(path: .lanMtls))
         await client.disconnect()
+
+        server.stop()
+        let frames = try server.receivedFrames()
+        let hello = try XCTUnwrap(frames.first { ($0["type"] as? String) == "AUTH_HELLO" })
+        let ts = try XCTUnwrap((hello["timestampMs"] as? NSNumber)?.int64Value)
+        let nonce = try XCTUnwrap(hello["nonceHex"] as? String)
+        let actualHmac = try XCTUnwrap(hello["transcriptHmacHex"] as? String)
+        let expectedRotatedHmac = try XCTUnwrap(
+            CaliberSpkiPinVerifier.computeAuthHelloTranscriptHmacHex(
+                installationSaltHex: saltHex,
+                idToken: "rot-token",
+                clientAndroidIdHash: nil,
+                clientDeviceSealHash: "seal-hash",
+                timestampMs: ts,
+                nonceHex: nonce,
+                serverSpkiHex: cert.spkiSha256Hex
+            )
+        )
+        XCTAssertEqual(actualHmac, expectedRotatedHmac, "AUTH_HELLO HMAC must bind verified rotated peer SPKI")
     }
 
     func testLoopbackTls13WrongSpkiPinFailsClosed() async throws {
