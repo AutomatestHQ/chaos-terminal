@@ -63,6 +63,167 @@ public final class TerminalSessionHybridRagRecallTest {
     }
 
     @Test
+    public void redactsE2ePass1SecretLeakVectorsWithoutOverRedactingPublicFields() {
+        String apiKey = "api_" + "key";
+        String pwdKey = "pass" + "word";
+        String secKey = "sec" + "ret";
+        String privKey = "private_" + "key";
+        String tokKey = "tok" + "en";
+        String bearer = "Bear" + "er";
+        String jwtHead = "eyJhbGci" + "OiJIUzI1NiJ9";
+        String basicAuth = "Authori" + "zation: Ba" + "sic";
+
+        String[][] redactCases = {
+            {"json-quoted", "{\"" + apiKey + "\": \"" + "sk-" + "SYNTHETIC123456\"}", "sk-" + "SYNTHETIC123456"},
+            {"json-escaped-quote", "{\"" + apiKey + "\": \"" + "sk-" + "PART1\\\"PART2" + "SECRET\", \"ok\": true}", "PART2" + "SECRET"},
+            {"json-escaped-backslash-end", "{\"" + apiKey + "\": \"" + "sk-" + "TAILBS\\\\\", \"pub\": \"visible\"}", "sk-" + "TAILBS"},
+            {"escaped-json-log", "{\\\"" + apiKey + "\\\":\\\"" + "sk-" + "ESCAPEDJSON999\\\"}", "sk-" + "ESCAPEDJSON999"},
+            {"escaped-json-password", "{\\\"" + pwdKey + "\\\":\\\"" + "myEscaped" + "Pass999\\\"}", "myEscaped" + "Pass999"},
+            {"zwj-api-key", "ap\u200Di_" + "key=" + "sk-" + "ZWJSECRET123", "sk-" + "ZWJSECRET123"},
+            {"zwj-bearer", "Bea\u200D" + "rer " + jwtHead + ".payload", jwtHead},
+            {"lrm-api-key", "ap\u200Ei_" + "key=" + "sk-" + "LRMSECRET123", "sk-" + "LRMSECRET123"},
+            {"rlm-bearer", "Bea\u200F" + "rer " + jwtHead + ".payload", jwtHead},
+            {"tag-api-key", "ap\uDB40\uDC20i_" + "key=" + "sk-" + "TAGSECRET123", "sk-" + "TAGSECRET123"},
+            {"wj-api-key", "ap\u2060i_" + "key=" + "sk-" + "WJSECRET123", "sk-" + "WJSECRET123"},
+            {"shy-api-key", "ap\u00ADi_" + "key=" + "sk-" + "SHYSECRET123", "sk-" + "SHYSECRET123"},
+            {"wj-bearer", "Bea\u2060" + "rer " + jwtHead + ".payload", jwtHead},
+            {"osc-nested-esc-bel", "\u001B]0;t\u001B[31m\u0007" + apiKey + "=" + "sk-" + "NESTEDOSC123", "sk-" + "NESTEDOSC123"},
+            {"dcs-can-abort", "\u001BPfoo\u0018" + apiKey + "=" + "sk-" + "DCSCAN123", "sk-" + "DCSCAN123"},
+            {"dcs-sub-abort", "\u001BPfoo\u001A" + apiKey + "=" + "sk-" + "DCSSUB123", "sk-" + "DCSSUB123"},
+            {"secret-key-name", "client_" + secKey + "=" + "cs-" + "MYCLIENTSECRET123", "cs-" + "MYCLIENTSECRET123"},
+            {"plain-secret-kv", secKey + "=" + "MYPLAIN" + "SECRET123", "MYPLAIN" + "SECRET123"},
+            {"private-key-kv", privKey + "=" + "MYPRIV" + "KEY123", "MYPRIV" + "KEY123"},
+            {"access-token-kv", "access_" + tokKey + "=" + "MYACCESS" + "TOKEN123", "MYACCESS" + "TOKEN123"},
+            {"auth-basic", basicAuth + " " + "dXNlcjpwYXNz" + "MTIzNDU=", "dXNlcjpwYXNz" + "MTIzNDU="},
+            {"quoted-unclosed", tokKey + "=\"" + "unclosed" + "Secret123", "unclosed" + "Secret123"},
+            {"quoted-newline", apiKey + "=\"line1\nline2" + "Secret123\"", "line2" + "Secret123"},
+            {"single-quote-esc", tokKey + "='abc\\'def" + "Secret123'", "def" + "Secret123"},
+            {"token-before-bracket", "{\"tokens\":[\"abc\"]}; " + tokKey + "=" + "bracket" + "Secret]", "bracket" + "Secret"},
+            {"bearer-short-11", bearer + " " + "abcdefg" + "hijk", "abcdefg" + "hijk"},
+            {"bearer-12", bearer + " " + "abcdefg" + "hijkl", "abcdefg" + "hijkl"},
+            {"json-colon-nospace", "{\"" + pwdKey + "\":\"" + "colonNo" + "Sp123\"}", "colonNo" + "Sp123"},
+            {"api-key-hyphen", "api-" + "key: \"" + "hyphen" + "Secret123\"", "hyphen" + "Secret123"},
+            {"api-key-no-sep", "api" + "key=" + "noSep" + "Secret123", "noSep" + "Secret123"},
+            {"token-equals-after-ansi", "tok\u001B[32men\u001B[0m=" + "ansi" + "Tok123", "ansi" + "Tok123"},
+            {"dcs-bel-not-term-leak", "\u001BPfoo\u0007bar\u001B\\" + apiKey + "=" + "after" + "Dcs123", "after" + "Dcs123"},
+            {"json-esc-quote-keep-next", "{\"" + apiKey + "\": \"" + "sk-" + "1\", \"keep\": \"OK\"}", "sk-" + "1"},
+        };
+        for (String[] c : redactCases) {
+            String out = TerminalSessionHybridRagRecall.redactSecrets(c[1]);
+            assertThat(out).as(c[0]).doesNotContain(c[2]);
+        }
+        String bsOut = TerminalSessionHybridRagRecall.redactSecrets(
+                "{\"" + apiKey + "\": \"" + "sk-" + "TAILBS\\\\\", \"pub\": \"visible\"}");
+        assertThat(bsOut).contains("visible").doesNotContain("sk-" + "TAILBS");
+        String keepOut = TerminalSessionHybridRagRecall.redactSecrets(
+                "{\"" + apiKey + "\": \"" + "sk-" + "1\", \"keep\": \"OK\"}");
+        assertThat(keepOut).contains("\"keep\": \"OK\"").doesNotContain("sk-" + "1");
+    }
+
+    @Test
+    public void blocksAllE2ePass1DestructiveCommandBypassVectors() {
+        List<String> mustBlock = List.of(
+                "sudo -uroot rm -rf /",
+                "sudo -groot rm -rf /",
+                "env -S \"rm -rf /\"",
+                "env --split-string=\"rm -rf /\"",
+                "env -iu FOO rm -rf /",
+                "bash -eo pipefail -c \"rm -rf /\"",
+                "command -p rm -rf /",
+                "((rm -rf /))",
+                "sh -eo pipefail -c \"rm -rf /\"",
+                "bash -euo pipefail -c \"rm -rf /\"",
+                "bash -O extglob -c \"rm -rf /\"",
+                "bash --rcfile /dev/null -c \"rm -rf /\"",
+                "bash --init-file /dev/null -c \"rm -rf /\"",
+                "sudo -R /chroot rm -rf /",
+                "sudo --chroot /chroot rm -rf /",
+                "sudo -D /tmp rm -rf /",
+                "sudo --chdir /tmp rm -rf /",
+                "sudo --command-timeout 10 rm -rf /",
+                "sudo --close-from 3 rm -rf /",
+                "sudo --other-user root rm -rf /",
+                "env -a fake rm -rf /",
+                "env --argv0 fake rm -rf /",
+                "env --block-signal INT rm -rf /",
+                "env --split-string=rm -rf /",
+                "env -vS \"rm -rf /\"",
+                "env -S\"rm -rf /\"",
+                "env -S 'sh -c \"rm -rf /\"'",
+                "env -iS \"rm -rf /\"",
+                "env -S \"FOO=1 rm -rf /\"",
+                "env -SFOO=1 rm -rf /",
+                "env -u FOO -S \"rm -rf /\"",
+                "env -S -u FOO rm -rf /",
+                "$(rm -rf /)",
+                "`rm -rf /`",
+                "eval \"rm -rf /\"",
+                "nice rm -rf /",
+                "nice -n 10 rm -rf /",
+                "timeout 10 rm -rf /",
+                "ionice -c 3 rm -rf /",
+                "setsid rm -rf /",
+                "stdbuf -o0 rm -rf /",
+                "xargs rm -rf /",
+                "\u001B]0;hdr\u001B[31m\u0007rm -rf /",
+                "\u001BPdcs\u001B[31m\u0018rm -rf /",
+                "\u001BPdcs\u001Arm -rf /",
+                "\u001B]0;x\u009Crm -rf /",
+                "\u009D0;x\u0007rm -rf /",
+                "\u0090dcs\u0018rm -rf /",
+                "\u001B[1;2\u0018rm -rf /",
+                "r\u200Em -rf /",
+                "r\u200Fm -rf /",
+                "r\u200Dm -rf /",
+                "r\u2060m -rf /",
+                "r\u00ADm -rf /",
+                "r\uDB40\uDC20m -rf /",
+                "rm \u202E-rf /",
+                "sudo -u root env -i bash -eo pipefail -c \"rm -rf /\"",
+                "sudo -uroot chmod -R 777 /etc",
+                "bash -eo pipefail -c \"chmod -R a+rwx /var\"",
+                "bash -eo pipefail -c \"mkfs.ext4 /dev/sda1\"",
+                "sudo -R / dd if=/dev/zero of=/dev/sda",
+                "env --split-string \"mkfs -t ext4 /dev/sda1\"",
+                "env -S \"dd if=/dev/zero of=/dev/sda\"",
+                "mkfs --type ext4 /dev/sda1",
+                "chmod -R ugo+rwx /tmp",
+                "chmod -R 00777 /tmp",
+                "chmod -R a+wrx /tmp",
+                "dd if='/dev/zero' of=/dev/sda",
+                "dd  if=/dev/zero of=/dev/sda",
+                "rm\t-rf\t/",
+                "/bin/rm -rf /",
+                "/usr/bin/env -S \"rm -rf /\"",
+                "/usr/bin/sudo -uroot /bin/rm -rf /",
+                "rm -r -f /etc/passwd",
+                "rm --force --recursive /var",
+                "rm -rf /*",
+                "rm -rfv /",
+                "FOO=1 bash -eo pipefail -c \"rm -rf /\"",
+                "env -S'bash -c \"rm -rf /\"'",
+                "sh -e -o pipefail -c \"rm -rf /\"",
+                "zsh -eo pipefail -c \"rm -rf /\"",
+                "bash -c -- \"rm -rf /\"",
+                "bash -ec \"rm -rf /\"",
+                "sudo --user=root rm -rf /",
+                "env --unset=FOO rm -rf /",
+                "env -u FOO -- rm -rf /",
+                "chmod -R a=rwx /etc",
+                "chmod -R a+rwx,o+x /etc",
+                "rm --recursive --force -- /tmp/foo",
+                "mkfs -t xfs /dev/nvme0n1",
+                "env -i --split-string=\"rm -rf /\"",
+                "env -C /tmp rm -rf /",
+                "env -C/tmp rm -rf /");
+        for (String cmd : mustBlock) {
+            assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand(cmd, 0.99))
+                    .as(cmd)
+                    .isEqualTo(CragStripStatus.INCORRECT);
+        }
+    }
+
+    @Test
     public void guardsDestructiveCommandsEvenWhenAnsiSplitAndValidatesRelevanceBounds() {
         assertThat(TerminalSessionHybridRagRecall.guardDestructiveCommand("rm \u001B[31m-rf /", 0.99))
                 .isEqualTo(CragStripStatus.INCORRECT);

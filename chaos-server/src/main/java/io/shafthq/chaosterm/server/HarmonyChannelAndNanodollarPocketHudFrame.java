@@ -2,7 +2,6 @@ package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * SIGWINCH-free DEC-2026 synchronized mobile terminal HUD formatter displaying
@@ -23,13 +22,6 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
     public static final String COLOR_FAIL = "#C4162A";
 
     private static final String FORBIDDEN_LEGACY_SAPPHIRE = "#" + "005" + "596";
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     private HarmonyChannelAndNanodollarPocketHudFrame() {
     }
 
@@ -169,21 +161,6 @@ public final class HarmonyChannelAndNanodollarPocketHudFrame {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
-            if (c < 0x20
-                    || (c >= 0x7F && c <= 0x9F)
-                    || (c >= '\u202A' && c <= '\u202E')
-                    || (c >= '\u2066' && c <= '\u2069')
-                    || c == '\u2028'
-                    || c == '\u2029'
-                    || c == '\u061C') {
-                continue;
-            }
-            sb.append(c);
-        }
-        return sb.toString().trim();
+        return TerminalHudTextSanitizer.sanitize(raw).trim();
     }
 }

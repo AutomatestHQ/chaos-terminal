@@ -5,7 +5,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.regex.Pattern;
 
 /**
  * Clean-room ?1049h-safe column-clamped Caliber v2.1 4-color UI/UX 101 Pocket HUD
@@ -24,13 +23,6 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
 
     private static final List<String> STRIP_PREFIXES =
             List.of("welcome to ", "are you sure you want to ", "successfully completed ", "please note: ");
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
-
     private UiUx101PocketHudAndMicrocopyFormatter() {
     }
 
@@ -105,26 +97,10 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
     }
 
     private static String sanitize(String raw) {
-        if (raw.isEmpty()) {
-            return "";
-        }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char ch = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(ch)
-                    || ch == '\u2728'
-                    || ch == '\u2726'
-                    || ch == '\u2727'
-                    || ch == '\u2B50'
-                    || ch == '\u2705'
-                    || ch == '\u274C'
-                    || ch == '\u26A0') {
-                continue;
-            }
-            sb.append(ch);
-        }
-        return sb.toString();
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES
+                        | TerminalHudTextSanitizer.FLAG_STRIP_STATUS_DINGBATS);
     }
 
     private static String clampWithEllipsis(String text, int maxChars) {
@@ -185,17 +161,4 @@ public final class UiUx101PocketHudAndMicrocopyFormatter {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200B'
-                || c == '\u200C'
-                || c == '\uFEFF'
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
-    }
 }

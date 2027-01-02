@@ -68,108 +68,12 @@ public final class SkillCatalogAndSentinelHudInspector {
 
     /** Single-pass O(n) stripper for CSI, OSC, DCS/SOS/PM/APC, 2-byte/nF ESC, and C1 controls. */
     private static String stripAnsiEscapes(String raw) {
-        int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
-        int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u001b') {
-                if (i + 1 >= n) {
-                    break;
-                }
-                char next = raw.charAt(i + 1);
-                if (next == '[') {
-                    i = skipCsi(raw, i + 2, n);
-                } else if (next == ']') {
-                    i = skipStringSequence(raw, i + 2, n, true);
-                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    i = skipStringSequence(raw, i + 2, n, false);
-                } else if (next == 'N' || next == 'O') {
-                    i = skipSingleShift(raw, i + 2, n);
-                } else {
-                    i = skipEscapeFinal(raw, i + 1, n);
-                }
-                continue;
-            }
-            if (c == '\u009b') {
-                i = skipCsi(raw, i + 1, n);
-                continue;
-            }
-            if (c == '\u009d') {
-                i = skipStringSequence(raw, i + 1, n, true);
-                continue;
-            }
-            if (c == '\u0090' || c == '\u0098' || c == '\u009e' || c == '\u009f') {
-                i = skipStringSequence(raw, i + 1, n, false);
-                continue;
-            }
-            if (c == '\u008e' || c == '\u008f') {
-                i = skipSingleShift(raw, i + 1, n);
-                continue;
-            }
-            if (c >= '\u0080' && c <= '\u009f') {
-                i++;
-                continue;
-            }
-            out.append(c);
-            i++;
-        }
-        return out.toString();
-    }
-
-    private static int skipCsi(String s, int i, int n) {
-        while (i < n) {
-            char ch = s.charAt(i);
-            if (ch < 0x30 || ch > 0x3F) {
-                break;
-            }
-            i++;
-        }
-        while (i < n) {
-            char ch = s.charAt(i);
-            if (ch < 0x20 || ch > 0x2F) {
-                break;
-            }
-            i++;
-        }
-        if (i < n && s.charAt(i) >= 0x40 && s.charAt(i) <= 0x7E) {
-            i++;
-        }
-        return i;
-    }
-
-    private static int skipStringSequence(String s, int i, int n, boolean allowBel) {
-        while (i < n) {
-            char ch = s.charAt(i);
-            if ((allowBel && ch == '\u0007') || ch == '\u009c') {
-                return i + 1;
-            }
-            if (ch == '\u001b' && i + 1 < n && s.charAt(i + 1) == '\\') {
-                return i + 2;
-            }
-            i++;
-        }
-        return n;
-    }
-
-    private static int skipSingleShift(String s, int i, int n) {
-        if (i < n) {
-            char ch = s.charAt(i);
-            if ((ch >= 0x20 && ch <= 0x7E) || (ch >= 0xA0 && ch <= 0xFF)) {
-                return i + 1;
-            }
-        }
-        return i;
-    }
-
-    private static int skipEscapeFinal(String s, int i, int n) {
-        while (i < n && s.charAt(i) >= 0x20 && s.charAt(i) <= 0x2F) {
-            i++;
-        }
-        if (i < n && s.charAt(i) >= 0x30 && s.charAt(i) <= 0x7E) {
-            i++;
-        }
-        return i;
+        return TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_SKIP_SINGLE_SHIFT);
     }
 
     /** Strictly O(n) redactor for 3-to-5-segment eyJ JWT/JWE tokens (incl. alg:"dir" empty 2nd seg). */

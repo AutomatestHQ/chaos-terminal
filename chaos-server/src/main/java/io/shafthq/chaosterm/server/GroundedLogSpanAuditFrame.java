@@ -54,23 +54,11 @@ public final class GroundedLogSpanAuditFrame {
     }
 
     public static String stripAnsiControlSequences(String rawPtyText) {
-        if (rawPtyText == null || rawPtyText.isEmpty()) {
-            return "";
-        }
-        String noAnsi = OntologyRcaHypothesisHudInspector.stripAnsiAndControls(rawPtyText);
-        StringBuilder clean = null;
-        for (int i = 0; i < noAnsi.length(); i++) {
-            char c = noAnsi.charAt(i);
-            if (c == '\r' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')) {
-                if (clean == null) {
-                    clean = new StringBuilder(noAnsi.length());
-                    clean.append(noAnsi, 0, i);
-                }
-            } else if (clean != null) {
-                clean.append(c);
-            }
-        }
-        return clean == null ? noAnsi : clean.toString();
+        return TerminalHudTextSanitizer.sanitize(
+                rawPtyText,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_REPLACE_LONE_SURROGATES);
     }
 
     public static List<GroundedTerminalSpan> groundDiagnosticSpans(
@@ -289,6 +277,7 @@ public final class GroundedLogSpanAuditFrame {
                 case '\n' -> sb.append("\\n");
                 case '\r' -> sb.append("\\r");
                 case '\t' -> sb.append("\\t");
+                case '\uFFFD' -> sb.append("\\ufffd");
                 default -> {
                     if (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F)) {
                         sb.append(' ');

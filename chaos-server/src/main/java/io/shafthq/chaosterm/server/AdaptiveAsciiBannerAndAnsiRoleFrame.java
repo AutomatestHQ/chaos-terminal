@@ -124,8 +124,12 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        String prepared = prepareForControlStrip(raw);
-        String stripped = OntologyRcaHypothesisHudInspector.stripAnsiAndControls(prepared);
+        String stripped = TerminalHudTextSanitizer.sanitize(
+                raw,
+                TerminalHudTextSanitizer.FLAG_PRESERVE_LF
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_CR
+                        | TerminalHudTextSanitizer.FLAG_PRESERVE_TAB
+                        | TerminalHudTextSanitizer.FLAG_REPLACE_LONE_SURROGATES);
         StringBuilder out = new StringBuilder(stripped.length());
         boolean prevBreakWs = false;
         int len = stripped.length();
@@ -139,134 +143,9 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
                 continue;
             }
             prevBreakWs = false;
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(stripped.charAt(i + 1))) {
-                    out.append(c).append(stripped.charAt(i + 1));
-                    i++;
-                } else {
-                    out.append('\uFFFD');
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                out.append('\uFFFD');
-                continue;
-            }
-            if (isStrippedControlOrBidi(c)) {
-                continue;
-            }
             out.append(c);
         }
         return out.toString();
-    }
-
-    private static String prepareForControlStrip(String raw) {
-        int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
-        int i = 0;
-        while (i < n) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 >= n) {
-                    break;
-                }
-                char next = raw.charAt(i + 1);
-                if (next == '[') {
-                    int end = scanCsiEnd(raw, i + 2, n);
-                    out.append(raw, i, end);
-                    i = end;
-                } else if (next == ']') {
-                    int end = findStringTerminator(raw, i + 2, n, true);
-                    if (end < 0) {
-                        break;
-                    }
-                    out.append(raw, i, end);
-                    i = end;
-                } else if (next == 'P' || next == 'X' || next == '^' || next == '_') {
-                    int end = findStringTerminator(raw, i + 2, n, false);
-                    if (end < 0) {
-                        break;
-                    }
-                    out.append(raw, i, end);
-                    i = end;
-                } else if (next >= 0x20 && next <= 0x2F) {
-                    int j = i + 2;
-                    while (j < n && raw.charAt(j) >= 0x20 && raw.charAt(j) <= 0x2F) {
-                        j++;
-                    }
-                    if (j < n && raw.charAt(j) >= 0x30 && raw.charAt(j) <= 0x7E) {
-                        out.append(raw, i, j + 1);
-                        i = j + 1;
-                    } else {
-                        i = j;
-                    }
-                } else if (next >= 0x30 && next <= 0x7E) {
-                    out.append(c).append(next);
-                    i += 2;
-                } else {
-                    i++;
-                }
-                continue;
-            }
-            if (c == '\u009B') {
-                int end = scanCsiEnd(raw, i + 1, n);
-                out.append(raw, i, end);
-                i = end;
-                continue;
-            }
-            if (c == '\u009D') {
-                int end = findStringTerminator(raw, i + 1, n, true);
-                if (end < 0) {
-                    break;
-                }
-                out.append(raw, i, end);
-                i = end;
-                continue;
-            }
-            if (c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                int end = findStringTerminator(raw, i + 1, n, false);
-                if (end < 0) {
-                    break;
-                }
-                out.append(raw, i, end);
-                i = end;
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < n && Character.isLowSurrogate(raw.charAt(i + 1))) {
-                    out.append(c).append(raw.charAt(i + 1));
-                    i += 2;
-                } else {
-                    out.append('\uFFFD');
-                    i++;
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                out.append('\uFFFD');
-                i++;
-                continue;
-            }
-            if (isStrippedControlOrBidi(c)) {
-                i++;
-                continue;
-            }
-            out.append(c);
-            i++;
-        }
-        return out.toString();
-    }
-
-    private static boolean isStrippedControlOrBidi(char c) {
-        return (c < 0x20 && c != '\r' && c != '\n' && c != '\t')
-                || (c >= 0x7F && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C'
-                || c == '\u2028'
-                || c == '\u2029';
     }
 
     private static boolean isCombiningOrJoiner(int cp) {
@@ -437,21 +316,6 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
         return false;
     }
 
-    private static int scanCsiEnd(String s, int i, int to) {
-        while (i < to) {
-            char cc = s.charAt(i);
-            if (cc == '\u001B' || cc == '\u0090' || cc == '\u0098'
-                    || cc == '\u009B' || cc == '\u009D' || cc == '\u009E' || cc == '\u009F') {
-                return i;
-            }
-            i++;
-            if (cc >= 0x40 && cc <= 0x7E) {
-                break;
-            }
-        }
-        return i;
-    }
-
     private static int findDec2026SafeStringTerminator(String s, int i, int to, boolean allowBel) {
         while (i < to) {
             char cc = s.charAt(i);
@@ -468,20 +332,6 @@ public final class AdaptiveAsciiBannerAndAnsiRoleFrame {
             if (cc == 0x18 || cc == 0x1A || (cc >= 0x80 && cc <= 0x9F)) {
                 // Fail closed on CAN/SUB/C1 string abort/re-entry bytes.
                 return -1;
-            }
-            i++;
-        }
-        return -1;
-    }
-
-    private static int findStringTerminator(String s, int i, int to, boolean allowBel) {
-        while (i < to) {
-            char cc = s.charAt(i);
-            if (cc == '\u009C' || (allowBel && cc == '\u0007')) {
-                return i + 1;
-            }
-            if (cc == '\u001B' && i + 1 < to && s.charAt(i + 1) == '\\') {
-                return i + 2;
             }
             i++;
         }

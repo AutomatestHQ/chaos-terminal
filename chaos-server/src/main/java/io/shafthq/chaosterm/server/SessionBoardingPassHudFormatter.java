@@ -105,80 +105,8 @@ public final class SessionBoardingPassHudFormatter {
     }
 
     private static String stripSparklesAndControls(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        int n = raw.length();
-        StringBuilder out = new StringBuilder(n);
-        for (int i = 0; i < n; i++) {
-            char c = raw.charAt(i);
-            if (c == '\u001B') {
-                if (i + 1 < n) {
-                    char next = raw.charAt(i + 1);
-                    if (next == '[') {
-                        i = skipCsi(raw, i + 2);
-                        continue;
-                    }
-                    if (next == ']' || next == 'P' || next == '_' || next == '^' || next == 'X') {
-                        i = skipStringSequence(raw, i + 2);
-                        continue;
-                    }
-                }
-                continue;
-            }
-            if (c == '\u009B') {
-                i = skipCsi(raw, i + 1);
-                continue;
-            }
-            if (c == '\u009D' || c == '\u0090' || c == '\u0098' || c == '\u009E' || c == '\u009F') {
-                i = skipStringSequence(raw, i + 1);
-                continue;
-            }
-            if (isForbiddenChar(c)) {
-                continue;
-            }
-            out.append(c);
-        }
-        return out.toString();
-    }
-
-    private static boolean isForbiddenChar(char c) {
-        return c <= 0x1F
-                || (c >= 0x7F && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u061C'
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u2728'
-                || c == '\u2726'
-                || c == '\u2727'
-                || c == '\u2B50';
-    }
-
-    private static int skipCsi(String s, int start) {
-        int n = s.length();
-        for (int i = start; i < n; i++) {
-            char cc = s.charAt(i);
-            if (cc >= 0x40 && cc <= 0x7E) {
-                return i;
-            }
-        }
-        return n - 1;
-    }
-
-    private static int skipStringSequence(String s, int start) {
-        int n = s.length();
-        for (int i = start; i < n; i++) {
-            char sc = s.charAt(i);
-            if (sc == '\u0007' || sc == '\u009C') {
-                return i;
-            }
-            if (sc == '\u001B' && i + 1 < n && s.charAt(i + 1) == '\\') {
-                return i + 1;
-            }
-        }
-        return n - 1;
+        return TerminalHudTextSanitizer.sanitize(
+                raw, TerminalHudTextSanitizer.FLAG_STRIP_DECORATIVE_SPARKLES);
     }
 
     private static String clamp(String line, int width) {

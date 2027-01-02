@@ -94,40 +94,11 @@ public final class PbrLookdevTelemetryFrame {
      * converting lone UTF-16 surrogates to U+FFFD.
      */
     public static String stripAnsiAndOsc52(String input) {
-        if (input == null || input.isEmpty()) {
-            return "";
-        }
-        String stripped = OntologyRcaHypothesisHudInspector.stripAnsiAndControls(input);
-        int len = stripped.length();
-        StringBuilder out = new StringBuilder(len);
-        for (int i = 0; i < len; i++) {
-            char c = stripped.charAt(i);
-            if (c == '\r') {
-                continue;
-            }
-            if (c == '\n' || c == '\t') {
-                out.append(' ');
-                continue;
-            }
-            if (isBidiOrLineSep(c)) {
-                continue;
-            }
-            if (Character.isHighSurrogate(c)) {
-                if (i + 1 < len && Character.isLowSurrogate(stripped.charAt(i + 1))) {
-                    out.append(c).append(stripped.charAt(i + 1));
-                    i++;
-                } else {
-                    out.append('\uFFFD');
-                }
-                continue;
-            }
-            if (Character.isLowSurrogate(c)) {
-                out.append('\uFFFD');
-                continue;
-            }
-            out.append(c);
-        }
-        return out.toString().strip();
+        return TerminalHudTextSanitizer.sanitize(
+                input,
+                TerminalHudTextSanitizer.FLAG_LF_TO_SPACE
+                        | TerminalHudTextSanitizer.FLAG_TAB_TO_SPACE
+                        | TerminalHudTextSanitizer.FLAG_REPLACE_LONE_SURROGATES).strip();
     }
 
     /**
@@ -255,15 +226,6 @@ public final class PbrLookdevTelemetryFrame {
         return Math.min(value, MAX_SHADER_P99_MS);
     }
 
-    private static boolean isBidiOrLineSep(char c) {
-        return (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u200E'
-                || c == '\u200F'
-                || c == '\u061C'
-                || c == '\u2028'
-                || c == '\u2029';
-    }
 
     private static String replaceLoneSurrogates(String value) {
         int len = value.length();

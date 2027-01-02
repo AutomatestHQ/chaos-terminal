@@ -3,7 +3,6 @@ package io.shafthq.chaosterm.server;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
-import java.util.regex.Pattern;
 
 /**
  * Clean-room SIGWINCH-free status frame for WebShot screening, determinism drift,
@@ -16,13 +15,6 @@ public final class WebShotScreeningAndDeterminismHudFrame {
     public static final int MIN_SHARED_GPU_RAM_HEADROOM_MIB = 7680;
     public static final int MAX_SHARED_GPU_WEBGL_CONTEXTS = 8;
     public static final String FORBIDDEN_SAPPHIRE = "#" + "005" + "596";
-
-    private static final Pattern ANSI_SEQUENCE = Pattern.compile(
-            "\u001B\\[[0-?]*[ -/]*[@-~]"
-                    + "|\u009B[0-?]*[ -/]*[@-~]"
-                    + "|\u001B\\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\\\|\u009C|$)"
-                    + "|(?:\u001B[P_^X]|[\u0090\u0098\u009E\u009F])[^\u001B\u009C]*(?:\u001B\\\\|\u009C|$)");
 
     private final String profile;
     private final int framesChecked;
@@ -90,16 +82,7 @@ public final class WebShotScreeningAndDeterminismHudFrame {
         if (raw == null || raw.isEmpty()) {
             return fallback;
         }
-        String stripped = ANSI_SEQUENCE.matcher(raw).replaceAll("");
-        StringBuilder sb = new StringBuilder(stripped.length());
-        for (int i = 0; i < stripped.length(); i++) {
-            char c = stripped.charAt(i);
-            if (isUnsafeControlOrBidi(c)) {
-                continue;
-            }
-            sb.append(c);
-        }
-        String cleaned = sb.toString().trim();
+        String cleaned = TerminalHudTextSanitizer.sanitize(raw).trim();
         return cleaned.isEmpty() ? fallback : cleaned;
     }
 
@@ -130,14 +113,4 @@ public final class WebShotScreeningAndDeterminismHudFrame {
         return end == text.length() ? text : text.substring(0, end);
     }
 
-    private static boolean isUnsafeControlOrBidi(char c) {
-        return c < 0x20
-                || c == 0x7F
-                || (c >= 0x80 && c <= 0x9F)
-                || (c >= '\u202A' && c <= '\u202E')
-                || (c >= '\u2066' && c <= '\u2069')
-                || c == '\u2028'
-                || c == '\u2029'
-                || c == '\u061C';
-    }
 }
